@@ -17,6 +17,9 @@ type Part = { type: string; name?: string; detail?: string; task?: Task };
 type Message = { author: string; text: string; parts: Part[] };
 const messagesOf = async () => (await t.api<{ messages: Message[] }>("/agents/lider/messages")).body.messages;
 const agentParts = (message: Message) => message.parts.filter((part) => part.name === "Agent");
+/** O turno, ou "demorou" se ele não acabar em 5 s (o neoterm o deixaria aberto até o limite de 20 min). */
+const within = <T>(turn: Promise<T>) =>
+  Promise.race([turn, new Promise<"demorou">((resolve) => setTimeout(() => resolve("demorou"), 5000).unref())]);
 
 describe("subagentes", () => {
   it("as ações de um subagente não entram na resposta: contam nele, que termina quando devolve", async () => {
@@ -116,6 +119,30 @@ describe("subagentes", () => {
     assert.equal(outcome.text, "subagentes terminaram: rodada 2");
     assert.equal(closedEarly().length, early, "a entrada fechou com o subagente retomado ainda trabalhando");
     assert.ok(!t.neoterm.core.engine.running.includes("lider"));
+  });
+
+  it("um aviso interno depois da resposta não deixa o turno aberto", async () => {
+    setScript({ lider: "!aviso-depois\nresposta" });
+    const outcome = await within(t.neoterm.chat("lider", "oi de novo"));
+    setScript({});
+    assert.notEqual(outcome, "demorou");
+    assert.equal(outcome !== "demorou" && outcome.text, "resposta");
+  });
+
+  it("um comando em segundo plano (um servidor) não segura o turno", async () => {
+    setScript({ lider: "!fundo-bash\nsubi o servidor" });
+    const outcome = await within(t.neoterm.chat("lider", "sobe o app"));
+    setScript({});
+    assert.notEqual(outcome, "demorou");
+    assert.equal(outcome !== "demorou" && outcome.text, "subi o servidor");
+  });
+
+  it("sem o eco da mensagem (como num comando de barra), o turno acaba na resposta", async () => {
+    setScript({ lider: "!sem-eco\npong" });
+    const outcome = await within(t.neoterm.chat("lider", "/ping"));
+    setScript({});
+    assert.notEqual(outcome, "demorou");
+    assert.equal(outcome !== "demorou" && outcome.text, "pong");
   });
 
   it("se o processo cai com subagentes rodando, eles ficam parados, e não rodando para sempre", async () => {

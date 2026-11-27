@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseDocument, parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { AGENTS_DIR, isMissingFile, writeFileAtomic } from "../config.ts";
+import { AGENTS_DIR, exists, isMissingFile, writeFileAtomic } from "../config.ts";
 
 /*
  * Quem um agente é mora num arquivo que a pessoa pode abrir no editor: ~/.neoterm/agents/<slug>/AGENT.md.
@@ -333,16 +333,6 @@ function yamlString(value: string): string {
 
 function unique(values: string[]): string[] {
   return [...new Set(values)];
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (isMissingFile(error)) return false;
-    throw error;
-  }
 }
 
 async function isDirectory(path: string): Promise<boolean> {

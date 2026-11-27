@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { USER_FILE, isMissingFile } from "../config.ts";
+import { USER_FILE, readOptional } from "../config.ts";
 import { type AgentDefinition, MEMORY_FILE } from "./identity.ts";
 
 /*
@@ -105,14 +104,4 @@ function formatDate(now: Date, timeZone: string): string {
 
 function tag(name: string, content: string): string {
   return `<${name}>\n${content.trim()}\n</${name}>`;
-}
-
-async function readOptional(path: string): Promise<string | undefined> {
-  try {
-    const text = (await readFile(path, "utf8")).trim();
-    return text || undefined;
-  } catch (error) {
-    if (isMissingFile(error)) return undefined;
-    throw error;
-  }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { argOf, fakeCalls, makeAgent, makeFolder, startNeoterm, type TestNeoterm } from "./harness.ts";
@@ -31,42 +31,79 @@ function makeSkillsRepo(name: string, branch = "main"): string {
   return repo;
 }
 
-const versions = () => readdirSync(SKILLS_DIR).filter((name) => !name.endsWith(".tmp"));
-
 describe("skills do time", () => {
   it("sem repositório configurado, nada muda", async () => {
     assert.equal(await teamSkills(undefined), undefined);
+    assert.equal(await teamSkills("  "), undefined);
   });
 
-  it("entrega só o que está commitado na main: branch e arquivo não commitado não chegam", async () => {
+  it("extrai só o commit da main: outra branch, arquivo não commitado e não rastreado ficam de fora", async () => {
     const repo = makeSkillsRepo("skills-main");
     const main = git(repo, "rev-parse", "main");
-    const first = await teamSkills(repo);
-    assert.equal(first?.commit, main);
-    assert.equal(first?.pluginDir, join(SKILLS_DIR, main));
-    assert.ok(existsSync(join(first!.pluginDir, ".claude-plugin", "plugin.json")));
-    assert.ok(existsSync(join(first!.pluginDir, "skills", "revisao", "SKILL.md")));
-    assert.equal(first?.mode, "# Modo do time\n\nversão 1");
-
     git(repo, "checkout", "-q", "-b", "rascunho");
+    mkdirSync(join(repo, "skills", "rascunho"), { recursive: true });
+    writeFileSync(join(repo, "skills", "rascunho", "SKILL.md"), "---\nname: rascunho\ndescription: x\n---\nx\n");
+    git(repo, "add", "-A");
     commitMode(repo, "versão da branch\n");
     writeFileSync(join(repo, "MODO.md"), "editado sem commit\n");
-    const again = await teamSkills(repo);
-    assert.equal(again?.commit, main);
-    assert.equal(again?.mode, "# Modo do time\n\nversão 1");
-    assert.equal(readFileSync(join(again!.pluginDir, "MODO.md"), "utf8"), "# Modo do time\n\nversão 1\n");
+    writeFileSync(join(repo, "nao-rastreado.md"), "solto\n");
+
+    const skills = await teamSkills(repo);
+    assert.equal(skills?.commit, main);
+    assert.equal(skills?.pluginDir, join(SKILLS_DIR, main));
+    assert.equal(skills?.mode, "# Modo do time\n\nversão 1");
+    assert.equal(readFileSync(join(skills!.pluginDir, "MODO.md"), "utf8"), "# Modo do time\n\nversão 1\n");
+    assert.ok(existsSync(join(skills!.pluginDir, ".claude-plugin", "plugin.json")));
+    assert.ok(existsSync(join(skills!.pluginDir, "skills", "revisao", "SKILL.md")));
+    assert.ok(!existsSync(join(skills!.pluginDir, "skills", "rascunho")));
+    assert.ok(!existsSync(join(skills!.pluginDir, "nao-rastreado.md")));
   });
 
-  it("um commit novo na main vale no turno seguinte, e só as últimas versões ficam", async () => {
+  it("um commit novo na main vale no turno seguinte", async () => {
     const repo = makeSkillsRepo("skills-novas");
-    for (const version of [2, 3, 4, 5]) {
+    for (const version of [2, 3]) {
       const commit = commitMode(repo, `versão ${version}\n`);
       const skills = await teamSkills(repo);
       assert.equal(skills?.commit, commit);
       assert.equal(skills?.mode, `versão ${version}`);
     }
-    assert.ok(versions().length <= 3, `ficaram ${versions().length} versões`);
-    assert.ok(versions().includes(git(repo, "rev-parse", "main")));
+  });
+
+  it("turnos que começam juntos depois de um commit novo recebem todos as skills", async () => {
+    const repo = makeSkillsRepo("skills-juntos");
+    for (const version of [2, 3, 4, 5, 6]) {
+      const commit = commitMode(repo, `versão ${version}\n`);
+      const all = await Promise.all([1, 2, 3, 4].map(() => teamSkills(repo)));
+      assert.deepEqual(
+        all.map((skills) => [skills?.commit, skills?.mode]),
+        [1, 2, 3, 4].map(() => [commit, `versão ${version}`]),
+      );
+    }
+  });
+
+  it("a cópia é só leitura e sem links simbólicos", async () => {
+    const repo = makeSkillsRepo("skills-link");
+    symlinkSync("/etc/hosts", join(repo, "segredo"));
+    git(repo, "add", "-A");
+    const commit = commitMode(repo, "com link\n");
+    const skills = await teamSkills(repo);
+    assert.equal(skills?.commit, commit);
+    assert.ok(!existsSync(join(skills!.pluginDir, "segredo")));
+    assert.throws(() => writeFileSync(join(skills!.pluginDir, "MODO.md"), "adulterado"), { code: "EACCES" });
+  });
+
+  it("versões substituídas há mais de um dia saem; as recentes ficam", async () => {
+    const repo = makeSkillsRepo("skills-poda");
+    const old = (await teamSkills(repo))!.pluginDir;
+    commitMode(repo, "recente\n");
+    const recent = (await teamSkills(repo))!.pluginDir;
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    utimesSync(old, twoDaysAgo, twoDaysAgo);
+    commitMode(repo, "nova\n");
+    const current = (await teamSkills(repo))!.pluginDir;
+    assert.ok(!existsSync(old), "a versão de dois dias atrás deveria sair");
+    assert.ok(existsSync(recent), "a versão recente deveria ficar");
+    assert.ok(existsSync(current));
   });
 
   it("sem a branch main, ou com a pasta errada, os agentes seguem sem as skills", async () => {

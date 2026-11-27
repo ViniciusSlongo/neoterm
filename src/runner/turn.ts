@@ -257,19 +257,19 @@ export class TurnEngine {
   async #stream(turn: ClaudeTurn, recorder: TurnRecorder, input: TurnInput): Promise<void> {
     let idle = false;
     let queued = 0;
-    // Se o Claude Code já leu a mensagem que abriu o turno. Ao retomar uma sessão, ele pode antes
-    // tratar o aviso de um subagente que morreu com o processo anterior, e responder a isso.
-    let read = false;
-    // Os subagentes rodando, pelo id da tarefa. Pega também os retomados com SendMessage, que o
-    // recorder não vê: os eventos deles vêm com o id do SendMessage, não com o de um Agent deste turno.
+    // Se alguma mensagem já teve resposta. Ao retomar uma sessão, o Claude Code pode antes tratar o
+    // aviso de um subagente que morreu com o processo anterior, num turno interno que também termina
+    // num resultado; esse resultado não responde a ninguém, e o turno não acaba nele.
+    let answered = false;
+    // Os subagentes rodando, pelo id da tarefa. Pega também os retomados com SendMessage, cujos eventos
+    // vêm com o id do SendMessage, e não com o de um Agent deste turno.
     const agents = new Set<string>();
-    const busy = () => recorder.runningTasks + agents.size;
     // Um subagente terminou com o agente parado: o Claude Code acorda o agente para continuar. Se não
     // acordar em 2 minutos, acabou.
     let wake: ReturnType<typeof setTimeout> | undefined;
     const settle = () => {
-      if (!idle) return;
-      if (input.pending.length === 0 && queued === 0 && busy() === 0) input.finish();
+      if (!idle || !answered) return;
+      if (input.pending.length === 0 && queued === 0 && agents.size === 0) input.finish();
     };
     try {
       for await (const event of runClaude(turn)) {
@@ -288,17 +288,14 @@ export class TurnEngine {
           case "tool_result":
             recorder.onToolResult(event);
             break;
-          case "prompt_read":
-            read = true;
-            break;
           case "task": {
-            const before = busy();
+            const before = agents.size;
             recorder.onTask(event);
             if (event.taskId && event.phase === "started" && event.taskType === "local_agent") agents.add(event.taskId);
             if (event.taskId && event.phase === "done") agents.delete(event.taskId);
-            if (idle && before > 0 && busy() === 0) {
+            if (idle && before > 0 && agents.size === 0) {
               if (wake) clearTimeout(wake);
-              wake = setTimeout(() => input.finish(), FOLLOW_UP_WAIT_MS);
+              wake = setTimeout(() => answered && input.finish(), FOLLOW_UP_WAIT_MS);
             }
             break;
           }
@@ -314,10 +311,8 @@ export class TurnEngine {
             break;
           case "result":
             if (!event.ok) throw new Error(event.text || "o Claude não terminou a resposta");
-            // Um turno interno, sem o modelo e sem nada dito: não é resposta a ninguém.
-            if (event.turns === 0 && !event.text.trim()) break;
             await recorder.saveResponse(event.text, event.context);
-            if (!read) break;
+            if (!event.internal) answered = true;
             idle = true;
             queued = event.queued ?? 0;
             settle();
@@ -369,13 +364,6 @@ class TurnRecorder {
     this.#spec = options.spec;
     this.#runId = options.runId;
     this.#emit = options.emit;
-  }
-
-  /** Quantos subagentes ainda trabalham. */
-  get runningTasks(): number {
-    let count = 0;
-    for (const { part } of this.#tasks.values()) if (part.task?.status === "running") count++;
-    return count;
   }
 
   /** Um turno novo dele começou (o Claude Code o acordou): o que sobrou da fala anterior é uma resposta. */

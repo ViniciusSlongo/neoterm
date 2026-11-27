@@ -85,12 +85,13 @@ export type ClaudeEvent =
   | { type: "compacted" }
   /** O Claude Code leu uma mensagem que chegou (o eco do --replay-user-messages). */
   | { type: "replay"; text: string }
-  /** O Claude Code leu a mensagem que abriu o turno. Antes disso, nenhuma resposta é a dela. */
-  | { type: "prompt_read" }
   /** O agente leu uma mensagem mandada durante o turno (via `input`). */
   | { type: "injected"; text: string }
-  /** `turns`: quantas vezes o modelo foi chamado; 0 num turno interno do Claude Code (um aviso). */
-  | { type: "result"; ok: boolean; text: string; durationMs: number; turns?: number; context?: ContextUsage; queued?: number };
+  /**
+   * `internal`: o fim de um turno do próprio Claude Code, aberto pelo aviso de uma tarefa em segundo
+   * plano (origin task-notification), e não a resposta a uma mensagem.
+   */
+  | { type: "result"; ok: boolean; text: string; durationMs: number; internal?: boolean; context?: ContextUsage; queued?: number };
 
 /**
  * A entrada de um turno em andamento. A mensagem que abre o turno e as que chegam depois vão em
@@ -281,9 +282,8 @@ export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> 
         if (event.type === "replay") {
           // O eco da mensagem que abriu o turno; depois, o das mandadas no meio. Outros ecos (um
           // aviso que o próprio Claude Code pôs na fila) não são de ninguém.
-          if (openingEcho && event.text.trim() === turn.prompt.trim()) {
+          if (openingEcho && event.text === turn.prompt) {
             openingEcho = false;
-            yield { type: "prompt_read" };
             continue;
           }
           const at = input ? input.pending.indexOf(event.text) : -1;
@@ -417,7 +417,7 @@ export function* toEvents(message: unknown, cwd: string): Generator<ClaudeEvent>
         ok: message.subtype === "success" && message.is_error !== true,
         text: typeof message.result === "string" ? message.result : "",
         durationMs: Number(message.duration_ms ?? 0),
-        ...(typeof message.num_turns === "number" ? { turns: message.num_turns } : {}),
+        ...(isRecord(message.origin) && message.origin.kind === "task-notification" ? { internal: true } : {}),
         ...(contextUsage(message) ? { context: contextUsage(message)! } : {}),
         ...(typeof message.queued_turn_count === "number" ? { queued: message.queued_turn_count } : {}),
       };

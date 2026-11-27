@@ -20,6 +20,9 @@
 //   !vazio                         uma resposta vazia (como a de um aviso interno do Claude Code)
 //   !aviso-antigo                  antes de ler a mensagem, o aviso de um subagente que morreu com o
 //                                  processo anterior, tratado num turno interno de resultado vazio
+//   !aviso-depois                  depois da resposta, um aviso na fila, tratado num turno interno vazio
+//   !fundo-bash                    deixa um comando em segundo plano (um servidor) que não termina
+//   !sem-eco                       não ecoa a mensagem que abre o turno (como num comando de barra)
 //   !cair                          sai logo depois de responder, com os subagentes ainda rodando
 //   !plano <uso> <minutos>         o uso da janela de 5 horas (0 a 1) e daqui a quantos minutos ela renova (negativo: já renovou)
 //   !compactar                     a sessão é compactada no meio (compact_boundary)
@@ -154,11 +157,12 @@ working = { file: join(state, "closed-early.jsonl"), agent };
 // aviso dele antes de ler a mensagem nova, num turno interno sem o modelo, de resultado vazio.
 if (source.split("\n").some((line) => line.trim() === "!aviso-antigo")) {
   out({ type: "system", subtype: "task_notification", task_id: "task_antigo", status: "stopped", summary: "Background agent didn't finish before the previous session ended" });
-  out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, duration_ms: 1, session_id: sessionId });
+  out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, origin: { kind: "task-notification" }, duration_ms: 1, session_id: sessionId });
   out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
 }
 // O eco da mensagem que abre o turno, como o claude faz com --replay-user-messages.
-if (streaming) out({ type: "user", isReplay: true, message: { role: "user", content: prompt }, session_id: sessionId });
+const has = (directive) => source.split("\n").some((line) => line.trim() === directive);
+if (streaming && !has("!sem-eco")) out({ type: "user", isReplay: true, message: { role: "user", content: prompt }, session_id: sessionId });
 // O uso do plano, com as janelas renovando no futuro (5 horas: daqui a 2 h; semana: daqui a 3 dias).
 const planEvent = (fiveHour, fiveHourResetsIn) => {
   const now = Math.floor(Date.now() / 1000);
@@ -302,7 +306,12 @@ for (const line of source.split("\n")) {
     const [description, actions = "2", delay = "50"] = rest.split("|").map((piece) => piece.trim());
     resumeSubagent(description, Number(actions), Number(delay));
   } else if (name === "vazio") {
-    out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, duration_ms: 1, session_id: sessionId });
+    out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, origin: { kind: "task-notification" }, duration_ms: 1, session_id: sessionId });
+  } else if (name === "fundo-bash") {
+    const id = `toolu_bash_${++toolCounter}`;
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "npm run dev", run_in_background: true } }] }, session_id: sessionId });
+    out({ type: "system", subtype: "task_started", task_id: `bash_${id}`, tool_use_id: id, description: "npm run dev", task_type: "local_bash" });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: `Command running in background with ID: bash_${id}` }] }, session_id: sessionId });
   } else if (name === "cair") {
     exitAfterAnswer = true;
   } else if (name === "plano") {
@@ -342,6 +351,7 @@ out({
   is_error: false,
   result: text,
   num_turns: 1,
+  ...(has("!aviso-depois") ? { queued_turn_count: 1 } : {}),
   duration_ms: 12,
   session_id: sessionId,
   usage: { input_tokens: 5, cache_read_input_tokens: contextTokens ?? history.length * 2000, cache_creation_input_tokens: 100, output_tokens: 50 },
@@ -349,6 +359,11 @@ out({
 });
 
 if (exitAfterAnswer) process.exit(0);
+// Um aviso que estava na fila: o Claude Code o trata num turno interno, sem o modelo.
+if (has("!aviso-depois")) {
+  out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
+  out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, origin: { kind: "task-notification" }, duration_ms: 1, session_id: sessionId });
+}
 if (backgroundWork.length === 0) working = null;
 
 // Com subagentes em segundo plano, o Claude Code espera eles terminarem e acorda o agente, que
@@ -358,7 +373,7 @@ if (backgroundWork.length > 0) {
   out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
   const followUp = `subagentes terminaram: ${finishedSubagents.join(", ")}`;
   out({ type: "assistant", message: { content: [{ type: "text", text: followUp }] }, session_id: sessionId });
-  out({ type: "result", subtype: "success", is_error: false, result: followUp, num_turns: 1, duration_ms: 7, session_id: sessionId });
+  out({ type: "result", subtype: "success", is_error: false, result: followUp, num_turns: 1, origin: { kind: "task-notification" }, duration_ms: 7, session_id: sessionId });
   working = null;
 }
 

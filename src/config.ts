@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ const Settings = z.object({
   /** As notas ficam abertas ao lado da conversa, acompanhando o agente aberto. */
   notesPinned: z.boolean().optional(),
   /** O repositório das skills do time (src/skills.ts): os agentes recebem o que está na main dele. */
-  skills: z.string().min(1).optional(),
+  skills: z.string().optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 
@@ -78,4 +78,25 @@ export function isMissingFile(error: unknown): boolean {
   return (
     error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT"
   );
+}
+
+export async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (isMissingFile(error)) return false;
+    throw error;
+  }
+}
+
+/** O texto de um arquivo, sem espaços nas pontas; nada se ele não existe ou está vazio. */
+export async function readOptional(path: string): Promise<string | undefined> {
+  try {
+    const text = (await readFile(path, "utf8")).trim();
+    return text || undefined;
+  } catch (error) {
+    if (isMissingFile(error)) return undefined;
+    throw error;
+  }
 }
