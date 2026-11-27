@@ -75,6 +75,25 @@ mostra quantos estão rodando.
 Os de segundo plano continuam depois que o agente responde; quando terminam, ele responde de novo
 com o resultado. Dá para seguir conversando enquanto isso.
 
+Um subagente de uma resposta anterior que o agente retoma (SendMessage) também segue até o fim: a
+resposta só se encerra quando ele termina.
+
+## Skills do time
+
+Os agentes podem receber as skills de um repositório git do time: um plugin do Claude Code, com o
+`MODO.md` na raiz. Diga onde ele está em `~/.neoterm/config.json`:
+
+```json
+{ "skills": "/Users/voce/Projects/agent-skills" }
+```
+
+- Vale o que está commitado na `main`. Outra branch ou um arquivo não commitado não chega a ninguém.
+- Todo turno, de todo agente, recebe o plugin (`--plugin-dir`) e o `MODO.md` no prompt, como
+  `<team_mode>`. A conversa e o AGENT.md vêm antes dele.
+- Um commit novo na `main` vale a partir do próximo turno. As versões ficam em
+  `~/.neoterm/skills/<commit>/`.
+- Sem a configuração, ou sem a branch `main`, os agentes seguem sem as skills.
+
 ## Processos
 
 | O quê | Como |

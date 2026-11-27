@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { makeAgent, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+import { closedEarly, makeAgent, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { injectIntoChat } = await import("../src/agents/chat.ts");
 const { getRoutine } = await import("../src/routines/store.ts");
@@ -94,6 +94,28 @@ describe("subagentes", () => {
         ["agent", "resposta de verdade"],
       ],
     );
+  });
+
+  it("o aviso de um subagente que morreu no processo anterior não encerra o turno antes da resposta", async () => {
+    setScript({ lider: "!aviso-antigo\n!subagente revisão | 3 | 40\npronto" });
+    const early = closedEarly().length;
+    const outcome = await t.neoterm.chat("lider", "revisa de novo");
+    setScript({});
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.text, "pronto");
+    assert.equal(agentParts((await messagesOf()).at(-1)!)[0]?.task?.status, "completed");
+    assert.equal(closedEarly().length, early, "a entrada fechou com o agente ainda trabalhando");
+  });
+
+  it("um subagente retomado com SendMessage segura o turno até terminar", async () => {
+    setScript({ lider: "!retomar rodada 2 | 3 | 60\nenviei" });
+    const early = closedEarly().length;
+    const outcome = await t.neoterm.chat("lider", "segue a revisão");
+    setScript({});
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.text, "subagentes terminaram: rodada 2");
+    assert.equal(closedEarly().length, early, "a entrada fechou com o subagente retomado ainda trabalhando");
+    assert.ok(!t.neoterm.core.engine.running.includes("lider"));
   });
 
   it("se o processo cai com subagentes rodando, eles ficam parados, e não rodando para sempre", async () => {

@@ -36,6 +36,8 @@ const Settings = z.object({
   provider: z.string().min(1).optional(),
   /** As notas ficam abertas ao lado da conversa, acompanhando o agente aberto. */
   notesPinned: z.boolean().optional(),
+  /** O repositório das skills do time (src/skills.ts): os agentes recebem o que está na main dele. */
+  skills: z.string().min(1).optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 

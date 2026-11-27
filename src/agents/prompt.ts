@@ -23,6 +23,8 @@ export type PromptContext = {
   colleagues?: { slug: string; title: string }[];
   /** Contexto a mais, como o do grupo em que está. */
   extra?: string;
+  /** O modo do time (o MODO.md das skills do time), igual para todos os agentes. */
+  teamMode?: string;
 };
 
 export async function buildSystemPrompt(
@@ -52,6 +54,7 @@ export function renderSystemPrompt(
       `${agent.role}\n\nSua função vale em toda conversa, e cada mensagem diz a tarefa dentro dela. O que a pessoa diz na conversa vem antes do que estiver na sua memória. Responda no idioma da pessoa.`,
     ),
     tag("workspace", workspaceText(agent)),
+    context.teamMode ? tag("team_mode", context.teamMode) : "",
     context.extra ? context.extra.trim() : "",
     files.aboutPerson ? tag("about_the_person", files.aboutPerson) : "",
     files.memory ? tag("memory", files.memory) : "",

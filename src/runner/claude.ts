@@ -21,6 +21,8 @@ export type ClaudeTurn = {
   effort?: string;
   systemPrompt: string;
   addDirs: readonly string[];
+  /** Plugins do Claude Code para este turno (--plugin-dir): as skills do time. */
+  pluginDirs?: readonly string[];
   sessionId: string;
   /** Continuar a sessão `sessionId` em vez de começá-la. */
   resume: boolean;
@@ -64,16 +66,31 @@ export type ClaudeEvent =
   | { type: "text"; text: string; parent?: string }
   | { type: "tool"; id: string; name: string; detail: string; parent?: string; background?: boolean }
   | { type: "tool_result"; id: string; error?: string; parent?: string }
-  /** Uma tarefa em segundo plano (um subagente, ou um comando longo) começou, avançou ou terminou. */
-  | { type: "task"; phase: "started" | "progress" | "done"; toolUseId: string; description?: string; status?: string; summary?: string }
+  /**
+   * Uma tarefa em segundo plano (um subagente, ou um comando longo) começou, avançou ou terminou.
+   * `taskType` vem no começo: `local_agent` é um subagente, inclusive um retomado com SendMessage.
+   */
+  | {
+      type: "task";
+      phase: "started" | "progress" | "done";
+      toolUseId: string;
+      taskId?: string;
+      taskType?: string;
+      description?: string;
+      status?: string;
+      summary?: string;
+    }
   | { type: "plan_usage"; usage: PlanUsage }
   /** A sessão foi compactada (pelo autocompact) para caber na janela do modelo. */
   | { type: "compacted" }
   /** O Claude Code leu uma mensagem que chegou (o eco do --replay-user-messages). */
   | { type: "replay"; text: string }
+  /** O Claude Code leu a mensagem que abriu o turno. Antes disso, nenhuma resposta é a dela. */
+  | { type: "prompt_read" }
   /** O agente leu uma mensagem mandada durante o turno (via `input`). */
   | { type: "injected"; text: string }
-  | { type: "result"; ok: boolean; text: string; durationMs: number; context?: ContextUsage; queued?: number };
+  /** `turns`: quantas vezes o modelo foi chamado; 0 num turno interno do Claude Code (um aviso). */
+  | { type: "result"; ok: boolean; text: string; durationMs: number; turns?: number; context?: ContextUsage; queued?: number };
 
 /**
  * A entrada de um turno em andamento. A mensagem que abre o turno e as que chegam depois vão em
@@ -183,7 +200,8 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     "off",
     "--dangerously-skip-permissions",
     // Sem os hooks, plugins e servidores MCP da sua configuração pessoal. A configuração da pasta
-    // (o CLAUDE.md e o .claude/ do projeto) vale, como valeria para você ali.
+    // (o CLAUDE.md e o .claude/ do projeto) vale, como valeria para você ali. As skills do time
+    // entram por --plugin-dir, que vale mesmo assim.
     "--setting-sources",
     "project",
     "--strict-mcp-config",
@@ -203,6 +221,7 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     );
   }
   for (const dir of turn.addDirs) args.push("--add-dir", dir);
+  for (const dir of turn.pluginDirs ?? []) args.push("--plugin-dir", dir);
   args.push(turn.resume ? "--resume" : "--session-id", turn.sessionId);
   return args;
 }
@@ -262,8 +281,9 @@ export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> 
         if (event.type === "replay") {
           // O eco da mensagem que abriu o turno; depois, o das mandadas no meio. Outros ecos (um
           // aviso que o próprio Claude Code pôs na fila) não são de ninguém.
-          if (openingEcho && event.text === turn.prompt) {
+          if (openingEcho && event.text.trim() === turn.prompt.trim()) {
             openingEcho = false;
+            yield { type: "prompt_read" };
             continue;
           }
           const at = input ? input.pending.indexOf(event.text) : -1;
@@ -344,6 +364,8 @@ export function* toEvents(message: unknown, cwd: string): Generator<ClaudeEvent>
             type: "task",
             phase: phase as "started" | "progress" | "done",
             toolUseId: message.tool_use_id,
+            ...(typeof message.task_id === "string" ? { taskId: message.task_id } : {}),
+            ...(typeof message.task_type === "string" ? { taskType: message.task_type } : {}),
             ...(typeof message.description === "string" ? { description: message.description } : {}),
             ...(typeof message.status === "string" ? { status: message.status } : {}),
             ...(typeof message.summary === "string" ? { summary: message.summary } : {}),
@@ -395,6 +417,7 @@ export function* toEvents(message: unknown, cwd: string): Generator<ClaudeEvent>
         ok: message.subtype === "success" && message.is_error !== true,
         text: typeof message.result === "string" ? message.result : "",
         durationMs: Number(message.duration_ms ?? 0),
+        ...(typeof message.num_turns === "number" ? { turns: message.num_turns } : {}),
         ...(contextUsage(message) ? { context: contextUsage(message)! } : {}),
         ...(typeof message.queued_turn_count === "number" ? { queued: message.queued_turn_count } : {}),
       };

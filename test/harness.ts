@@ -106,6 +106,18 @@ export function fakeCalls(): FakeCall[] {
   }
 }
 
+/** As vezes em que o neoterm fechou a entrada do Claude (falso) com ele ainda trabalhando. */
+export function closedEarly(): { agent: string; at: number }[] {
+  try {
+    return readFileSync(join(FAKE_STATE, "closed-early.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { agent: string; at: number });
+  } catch {
+    return [];
+  }
+}
+
 export function argOf(call: FakeCall, name: string): string | undefined {
   const index = call.args.indexOf(name);
   return index === -1 ? undefined : call.args[index + 1];

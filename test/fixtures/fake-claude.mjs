@@ -13,14 +13,22 @@
 //   !subagente <descrição> | <ações> | <ms por ação> [| fundo]
 //                                  lança um subagente (Agent); "fundo" em segundo plano, e aí o agente
 //                                  responde de novo quando os subagentes terminam
+//   !retomar <descrição> | <ações> | <ms por ação>
+//                                  retoma com SendMessage um subagente lançado em outro processo; os
+//                                  eventos dele vêm com o id do SendMessage, e o agente responde de novo
+//                                  quando ele termina
 //   !vazio                         uma resposta vazia (como a de um aviso interno do Claude Code)
+//   !aviso-antigo                  antes de ler a mensagem, o aviso de um subagente que morreu com o
+//                                  processo anterior, tratado num turno interno de resultado vazio
 //   !cair                          sai logo depois de responder, com os subagentes ainda rodando
 //   !plano <uso> <minutos>         o uso da janela de 5 horas (0 a 1) e daqui a quantos minutos ela renova (negativo: já renovou)
 //   !compactar                     a sessão é compactada no meio (compact_boundary)
 //   !contexto <tokens>             o contexto informado no fim (sem isto, cresce 2 mil por mensagem)
 //   !servico <ms>                  deixa um processo rodando em segundo plano (órfão) por <ms>
 // O resto do texto é a resposta. Sem nada, responde "eco: <última linha do prompt>".
-// Cada chamada é registrada em $FAKE_CLAUDE_STATE/calls.jsonl.
+// Cada chamada é registrada em $FAKE_CLAUDE_STATE/calls.jsonl. Se a entrada fecha com ele ainda
+// trabalhando, isso vai para closed-early.jsonl: no Claude Code de verdade, o neoterm mataria o
+// processo 15 s depois, no meio do trabalho.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -75,6 +83,8 @@ const streaming = option("--input-format") === "stream-json";
 const incoming = [];
 let stdinClosed = false;
 let wake = () => {};
+/** Enquanto há trabalho a fazer: onde registrar que a entrada fechou cedo, e de quem. */
+let working = null;
 const reader = createInterface({ input: process.stdin });
 reader.on("line", (line) => {
   incoming.push(line);
@@ -82,6 +92,7 @@ reader.on("line", (line) => {
 });
 reader.on("close", () => {
   stdinClosed = true;
+  if (working) appendFileSync(working.file, `${JSON.stringify({ agent: working.agent, at: Date.now() })}\n`);
   wake();
 });
 async function nextLine() {
@@ -138,6 +149,14 @@ const source = scripted() ?? prompt;
 const tools = (option("--tools") ?? "").split(",").filter(Boolean);
 
 out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
+working = { file: join(state, "closed-early.jsonl"), agent };
+// Um subagente de segundo plano morreu com o processo anterior: ao retomar, o Claude Code trata o
+// aviso dele antes de ler a mensagem nova, num turno interno sem o modelo, de resultado vazio.
+if (source.split("\n").some((line) => line.trim() === "!aviso-antigo")) {
+  out({ type: "system", subtype: "task_notification", task_id: "task_antigo", status: "stopped", summary: "Background agent didn't finish before the previous session ended" });
+  out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, duration_ms: 1, session_id: sessionId });
+  out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
+}
 // O eco da mensagem que abre o turno, como o claude faz com --replay-user-messages.
 if (streaming) out({ type: "user", isReplay: true, message: { role: "user", content: prompt }, session_id: sessionId });
 // O uso do plano, com as janelas renovando no futuro (5 horas: daqui a 2 h; semana: daqui a 3 dias).
@@ -239,6 +258,26 @@ async function subagent(description, actions, delay, background) {
     }),
   );
 }
+/** Um subagente de outro processo retomado com SendMessage: as ações dele vêm com o id do Agent antigo. */
+function resumeSubagent(description, actions, delay) {
+  const id = `toolu_send_${++toolCounter}`;
+  const taskId = `task_antigo_${toolCounter}`;
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "SendMessage", input: { to: taskId, message: description, summary: description } }] }, session_id: sessionId });
+  out({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: id, description, task_type: "local_agent" });
+  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: `{"success":true,"message":"Resuming agent ${taskId}"}` }] }, session_id: sessionId });
+  const work = async () => {
+    for (let step = 1; step <= actions; step++) {
+      await sleep(delay);
+      const toolId = `toolu_sub_${++toolCounter}`;
+      out({ type: "assistant", parent_tool_use_id: "toolu_agent_antigo", message: { content: [{ type: "tool_use", id: toolId, name: "Bash", input: { command: `passo ${step} de ${description}` } }] }, session_id: sessionId });
+      out({ type: "user", parent_tool_use_id: "toolu_agent_antigo", message: { content: [{ type: "tool_result", tool_use_id: toolId, content: "ok" }] }, session_id: sessionId });
+      out({ type: "system", subtype: "task_progress", task_id: taskId, tool_use_id: id, description: `passo ${step}` });
+    }
+    out({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: id, status: "completed", summary: `relatório de ${description}` });
+    finishedSubagents.push(description);
+  };
+  backgroundWork.push(work());
+}
 for (const line of source.split("\n")) {
   const directive = /^!(\S+)\s*(.*)$/.exec(line.trim());
   if (!directive) {
@@ -259,8 +298,11 @@ for (const line of source.split("\n")) {
   } else if (name === "subagente") {
     const [description, actions = "2", delay = "50", mode = ""] = rest.split("|").map((piece) => piece.trim());
     await subagent(description, Number(actions), Number(delay), mode === "fundo");
+  } else if (name === "retomar") {
+    const [description, actions = "2", delay = "50"] = rest.split("|").map((piece) => piece.trim());
+    resumeSubagent(description, Number(actions), Number(delay));
   } else if (name === "vazio") {
-    out({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: 1, session_id: sessionId });
+    out({ type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, duration_ms: 1, session_id: sessionId });
   } else if (name === "cair") {
     exitAfterAnswer = true;
   } else if (name === "plano") {
@@ -299,6 +341,7 @@ out({
   subtype: "success",
   is_error: false,
   result: text,
+  num_turns: 1,
   duration_ms: 12,
   session_id: sessionId,
   usage: { input_tokens: 5, cache_read_input_tokens: contextTokens ?? history.length * 2000, cache_creation_input_tokens: 100, output_tokens: 50 },
@@ -306,6 +349,7 @@ out({
 });
 
 if (exitAfterAnswer) process.exit(0);
+if (backgroundWork.length === 0) working = null;
 
 // Com subagentes em segundo plano, o Claude Code espera eles terminarem e acorda o agente, que
 // responde de novo.
@@ -314,7 +358,8 @@ if (backgroundWork.length > 0) {
   out({ type: "system", subtype: "init", session_id: sessionId, model: option("--model") ?? "fake", tools, cwd: process.cwd() });
   const followUp = `subagentes terminaram: ${finishedSubagents.join(", ")}`;
   out({ type: "assistant", message: { content: [{ type: "text", text: followUp }] }, session_id: sessionId });
-  out({ type: "result", subtype: "success", is_error: false, result: followUp, duration_ms: 7, session_id: sessionId });
+  out({ type: "result", subtype: "success", is_error: false, result: followUp, num_turns: 1, duration_ms: 7, session_id: sessionId });
+  working = null;
 }
 
 // O que chega depois da resposta vira o turno seguinte, até a entrada fechar.
@@ -324,5 +369,5 @@ for (let line = streaming ? await nextLine() : null; line !== null; line = await
   history.push(extra);
   writeFileSync(sessionFile, JSON.stringify(history));
   out({ type: "assistant", message: { content: [{ type: "text", text: `eco: ${extra}` }] }, session_id: sessionId });
-  out({ type: "result", subtype: "success", is_error: false, result: `eco: ${extra}`, duration_ms: 5, session_id: sessionId });
+  out({ type: "result", subtype: "success", is_error: false, result: `eco: ${extra}`, num_turns: 1, duration_ms: 5, session_id: sessionId });
 }

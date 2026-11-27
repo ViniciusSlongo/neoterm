@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { type AgentDefinition, listAgents } from "../agents/identity.ts";
 import { buildSystemPrompt, type RunMode } from "../agents/prompt.ts";
 import { readSettings } from "../config.ts";
+import { teamSkills } from "../skills.ts";
 import { type Database, errorMessage } from "../db/client.ts";
 import { type MessagePart, messages, type RunTrigger, runs, type SubagentTask } from "../db/schema.ts";
 import type { EventBus, Scope, TurnEvent } from "../events.ts";
@@ -159,6 +160,7 @@ export class TurnEngine {
     emit({ type: "start", agent: slug, runId: run.id });
 
     const settings = await readSettings();
+    const skills = await teamSkills(settings.skills);
     const mcpUrl = this.#mcpUrl();
     const token =
       this.#hub && mcpUrl
@@ -194,8 +196,10 @@ export class TurnEngine {
           ...(token && !spec.depth ? { colleagues: await colleaguesOf(slug) } : {}),
           ...(spec.readOnly ? { readOnly: true } : {}),
           ...(spec.extraSystem ? { extra: spec.extraSystem } : {}),
+          ...(skills?.mode ? { teamMode: skills.mode } : {}),
         }),
         addDirs: extraDirs(spec.agent, spec.cwd),
+        ...(skills ? { pluginDirs: [skills.pluginDir] } : {}),
         ...(token && mcpUrl ? { mcp: { url: mcpUrl, token } } : {}),
         input,
       };
@@ -253,12 +257,19 @@ export class TurnEngine {
   async #stream(turn: ClaudeTurn, recorder: TurnRecorder, input: TurnInput): Promise<void> {
     let idle = false;
     let queued = 0;
+    // Se o Claude Code já leu a mensagem que abriu o turno. Ao retomar uma sessão, ele pode antes
+    // tratar o aviso de um subagente que morreu com o processo anterior, e responder a isso.
+    let read = false;
+    // Os subagentes rodando, pelo id da tarefa. Pega também os retomados com SendMessage, que o
+    // recorder não vê: os eventos deles vêm com o id do SendMessage, não com o de um Agent deste turno.
+    const agents = new Set<string>();
+    const busy = () => recorder.runningTasks + agents.size;
     // Um subagente terminou com o agente parado: o Claude Code acorda o agente para continuar. Se não
     // acordar em 2 minutos, acabou.
     let wake: ReturnType<typeof setTimeout> | undefined;
     const settle = () => {
       if (!idle) return;
-      if (input.pending.length === 0 && queued === 0 && recorder.runningTasks === 0) input.finish();
+      if (input.pending.length === 0 && queued === 0 && busy() === 0) input.finish();
     };
     try {
       for await (const event of runClaude(turn)) {
@@ -277,10 +288,15 @@ export class TurnEngine {
           case "tool_result":
             recorder.onToolResult(event);
             break;
+          case "prompt_read":
+            read = true;
+            break;
           case "task": {
-            const before = recorder.runningTasks;
+            const before = busy();
             recorder.onTask(event);
-            if (idle && before > 0 && recorder.runningTasks === 0) {
+            if (event.taskId && event.phase === "started" && event.taskType === "local_agent") agents.add(event.taskId);
+            if (event.taskId && event.phase === "done") agents.delete(event.taskId);
+            if (idle && before > 0 && busy() === 0) {
               if (wake) clearTimeout(wake);
               wake = setTimeout(() => input.finish(), FOLLOW_UP_WAIT_MS);
             }
@@ -298,7 +314,10 @@ export class TurnEngine {
             break;
           case "result":
             if (!event.ok) throw new Error(event.text || "o Claude não terminou a resposta");
+            // Um turno interno, sem o modelo e sem nada dito: não é resposta a ninguém.
+            if (event.turns === 0 && !event.text.trim()) break;
             await recorder.saveResponse(event.text, event.context);
+            if (!read) break;
             idle = true;
             queued = event.queued ?? 0;
             settle();
