@@ -260,7 +260,8 @@ function renderDelivery(message: ViewMessage, delivery: { from: string; title: s
       borderColor: theme.accent,
     },
     h(Text, { wrap: "truncate-end" }, h(Text, { color: theme.accent, bold: true }, delivery.title), h(Text, { color: theme.muted }, `  ${clock(message.createdAt, timeZone)}`)),
-    renderMarkdown(message.text, `d${message.id}`),
+    // Numa linha, como em renderParts: o markdown tem base 0 e, direto na coluna, ficaria sem altura.
+    h(Box, { flexShrink: 0 }, renderMarkdown(message.text, `d${message.id}`)),
   );
 }
 

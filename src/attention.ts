@@ -68,6 +68,16 @@ export async function resolveGroupAttention(db: Database, bus: EventBus, groupId
   if (updated.length > 0) bus.changed("attention");
 }
 
+/** Se o grupo parou no freio das falas seguidas e espera a pessoa escrever. */
+export async function groupStopped(db: Database, groupId: string): Promise<boolean> {
+  const [open] = await db
+    .select({ id: attention.id })
+    .from(attention)
+    .where(and(eq(attention.groupId, groupId), eq(attention.kind, "group_stopped"), isNull(attention.resolvedAt)))
+    .limit(1);
+  return open !== undefined;
+}
+
 export async function getAttention(db: Database, id: string) {
   const [row] = await db.select().from(attention).where(eq(attention.id, id)).limit(1);
   return row;

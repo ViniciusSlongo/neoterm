@@ -22,13 +22,17 @@ import { type GroupDetail, getGroup, getGroupById, markSeen } from "./store.ts";
  * gastam a cota do plano sem avançar.
  *
  * UM DE CADA VEZ. Um grupo fala um agente por vez (fila do grupo), e um agente nunca roda dois
- * turnos ao mesmo tempo (fila do agente), esteja onde estiver. Um turno de grupo pega a vez do
- * agente antes da do grupo: um agente ocupado em outro lugar (a conversa direta, uma rotina) espera
- * sem segurar o grupo, e os outros membros seguem falando. Todo caminho com as duas chaves pega
- * nessa ordem, então ninguém fica esperando em círculo.
+ * turnos ao mesmo tempo (fila do agente), esteja onde estiver. Um turno de grupo não segura uma vez
+ * esperando a outra: espera o agente ficar livre sem pegar a vez dele, pega a do grupo e, com o
+ * agente ainda livre, a dele. Se o agente pegou outro trabalho nesse meio-tempo, larga a vez do
+ * grupo e volta a esperar. Assim um agente ocupado em outro lugar não segura o grupo, um grupo
+ * ocupado não segura a conversa direta de quem espera a vez nele, e ninguém espera em círculo.
  */
 
 export const MAX_HOPS = 30;
+
+/** O agente pegou outro trabalho enquanto o turno esperava a vez do grupo. */
+const AGENT_BUSY = Symbol("agente ocupado");
 
 type Origin = "person" | "routine" | "followup";
 type Hop = {
@@ -46,7 +50,9 @@ type Hop = {
   /** Num turno que o próprio agente pediu (um retorno, uma entrega): o que dizer a ele. */
   call?: string;
   /** Na hora em que o turno começa, antes de tudo (a entrega põe o texto na conversa aqui). */
-  onStart?: (agentId: string) => Promise<void>;
+  onStart?: () => Promise<void>;
+  /** Continua um turno que só lia e avisava: este também só avisa. */
+  readOnly?: boolean;
 };
 
 export class GroupEngine {
@@ -109,16 +115,34 @@ export class GroupEngine {
   }
 
   /** Acorda um agente no grupo com um recado só para ele (um retorno, uma resposta que chegou). */
-  async wake(group: GroupDetail, agentSlug: string, call: string, onStart?: (agentId: string) => Promise<void>): Promise<TurnOutcome | undefined> {
-    return this.#schedule(group.id, agentSlug, { origin: "followup", hops: 0, call, ...(onStart ? { onStart } : {}) });
+  async wake(
+    group: GroupDetail,
+    agentSlug: string,
+    call: string,
+    options: { onStart?: () => Promise<void>; readOnly?: boolean } = {},
+  ): Promise<TurnOutcome | undefined> {
+    return this.#schedule(group.id, agentSlug, {
+      origin: "followup",
+      hops: 0,
+      call,
+      ...(options.onStart ? { onStart: options.onStart } : {}),
+      ...(options.readOnly ? { readOnly: true } : {}),
+    });
   }
 
   async #schedule(groupId: string, slug: string, hop: Hop): Promise<TurnOutcome | undefined> {
     this.#inFlight.set(groupId, (this.#inFlight.get(groupId) ?? 0) + 1);
     this.#core.bus.changed("groups");
     try {
-      // A vez do agente antes da do grupo (ver "UM DE CADA VEZ").
-      return await this.#core.engine.queue.run([agentKey(slug), groupKey(groupId)], () => this.#turn(groupId, slug, hop));
+      // Ninguém segura uma vez esperando a outra (ver "UM DE CADA VEZ").
+      const { queue } = this.#core.engine;
+      for (;;) {
+        await queue.idle(agentKey(slug));
+        const outcome = await queue.run([groupKey(groupId)], async () =>
+          queue.depth(agentKey(slug)) > 0 ? AGENT_BUSY : queue.run([agentKey(slug)], () => this.#turn(groupId, slug, hop)),
+        );
+        if (outcome !== AGENT_BUSY) return outcome;
+      }
     } catch (error) {
       console.error(`grupo: o turno de ${slug} falhou: ${errorMessage(error)}`);
       return undefined;
@@ -137,7 +161,7 @@ export class GroupEngine {
     const member = group.members.find((candidate) => candidate.agent.slug === slug);
     if (!member) return undefined;
     const scope = this.#scope(group);
-    await hop.onStart?.(member.agent.id);
+    await hop.onStart?.();
 
     if (member.agent.pausedAt && (hop.calledBy || hop.origin !== "person")) {
       await this.#notice(group, `${slug} está pausado e não respondeu.`, { notice: "agent_paused" });
@@ -177,7 +201,7 @@ export class GroupEngine {
       trigger,
       // Uma conversa que a pessoa começou tem alguém por perto; uma que uma rotina começou, não.
       mode: hop.origin === "person" ? "interactive" : "unattended",
-      readOnly: hop.hops === 0 && hop.routine?.mode === "notify",
+      readOnly: hop.readOnly === true || (hop.hops === 0 && hop.routine?.mode === "notify"),
       ...(hop.hops === 0 && hop.routine ? { routineId: hop.routine.id } : {}),
       prompt: renderUnread(group, delta, slug, hop, members, settings.timezone),
       cwd: group.folder,

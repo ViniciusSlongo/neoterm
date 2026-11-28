@@ -23,6 +23,8 @@ export type ToolCaller = {
   timeZone: string;
   /** 1 quando a execução responde a uma consulta de outro agente: aí não consulta mais ninguém. */
   depth?: number;
+  /** Um turno que só lê e avisa (a rotina "só avisa"): o que continua dele também só avisa. */
+  readOnly?: boolean;
 };
 
 export type ToolDefinition = {

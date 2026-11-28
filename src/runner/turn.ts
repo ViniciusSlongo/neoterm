@@ -74,6 +74,7 @@ export type TurnOutcome = {
 export class KeyedQueue {
   readonly #tails = new Map<string, Promise<void>>();
   readonly #depth = new Map<string, number>();
+  readonly #idle = new Map<string, (() => void)[]>();
 
   run<T>(keys: readonly string[], work: () => Promise<T>): Promise<T> {
     const [first, ...rest] = keys;
@@ -84,6 +85,12 @@ export class KeyedQueue {
   /** Quantos trabalhos esperam ou rodam nesta chave. */
   depth(key: string): number {
     return this.#depth.get(key) ?? 0;
+  }
+
+  /** Quando a chave fica sem nada rodando nem esperando, sem entrar na fila dela. */
+  idle(key: string): Promise<void> {
+    if (this.depth(key) === 0) return Promise.resolve();
+    return new Promise((resolve) => this.#idle.set(key, [...(this.#idle.get(key) ?? []), resolve]));
   }
 
   #one<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -100,6 +107,10 @@ export class KeyedQueue {
       if (left > 0) this.#depth.set(key, left);
       else this.#depth.delete(key);
       if (this.#tails.get(key) === tail) this.#tails.delete(key);
+      if (left > 0) return;
+      const waiting = this.#idle.get(key) ?? [];
+      this.#idle.delete(key);
+      for (const resolve of waiting) resolve();
     });
     return next;
   }
@@ -173,6 +184,7 @@ export class TurnEngine {
             mode: spec.mode,
             timeZone: settings.timezone,
             ...(spec.depth ? { depth: spec.depth } : {}),
+            ...(spec.readOnly ? { readOnly: true } : {}),
           })
         : undefined;
     const started = Date.now();

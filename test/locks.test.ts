@@ -4,7 +4,7 @@ import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeo
 
 const { scheduleFollowup } = await import("../src/routines/followups.ts");
 const { getGroup } = await import("../src/groups/store.ts");
-const { findAgentRow } = await import("../src/store/conversations.ts");
+const { findAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -42,9 +42,25 @@ describe("retorno agendado num grupo", () => {
     assert.match(call.prompt, /Motivo: conferir o deploy\nO que fazer: rodar o teste de fumaça e dizer o resultado\n/);
     assert.equal((await groupMessages()).at(-1)?.agent, "rita");
   });
+
+  it("na conversa direta, um retorno que esperava a vez não roda se o agente foi pausado nesse meio-tempo", async () => {
+    setScript({ rita: "!dormir 1500\nocupada" });
+    const busy = t.neoterm.chat("rita", "trabalha um pouco");
+    await waitFor(() => t.neoterm.core.engine.running.includes("rita"));
+    const rita = await findAgentRow(t.db, "rita");
+    const conversation = await mainConversation(t.db, rita!.id);
+    const followup = await scheduleFollowup(t.db, { agentId: rita!.id, conversationId: conversation.id, minutes: 5, reason: "voltar depois" });
+    const fired = t.neoterm.routines.fireFollowup(followup);
+    assert.equal((await t.api("/agents/rita/pause", { body: {} })).status, 200);
+    await busy;
+    assert.equal(await fired, undefined);
+    assert.ok(!fakeCalls().some((call) => call.agent === "rita" && call.prompt.includes("voltar depois")));
+    await t.api("/agents/rita/resume", { body: {} });
+    setScript({});
+  });
 });
 
-describe("a vez do agente antes da do grupo", () => {
+describe("um turno de grupo não segura uma vez esperando a outra", () => {
   it("um turno de grupo para quem está ocupado não segura o grupo", async () => {
     setScript({ beto: ["!dormir 3000\nterminei a conversa direta", "beto no grupo"], cora: "cora no grupo" });
     const direct = t.neoterm.chat("beto", "uma tarefa longa");
@@ -79,16 +95,60 @@ describe("a vez do agente antes da do grupo", () => {
     setScript({});
   });
 
-  it("ask_agent para quem tem turno de grupo esperando recusa na hora, e tudo termina", async () => {
-    // A rita fala primeiro e segura o grupo; o beto, chamado junto, espera a vez no grupo.
-    setScript({ rita: ask("beto", "pode ver o deploy?"), beto: "beto viu no grupo" });
-    const posted = Date.now();
+  it("quem só espera a vez num grupo ocupado continua livre: a conversa direta responde na hora", async () => {
+    setScript({ beto: "!dormir 3000\nbeto falou no grupo", cora: ["cora direto", "cora no grupo"] });
+    await t.api("/groups/obra/messages", { body: { text: "@beto e @cora, vejam a laje" } });
+    await waitFor(() => t.neoterm.core.engine.running.includes("beto"));
+    const started = Date.now();
+    const direct = await t.neoterm.chat("cora", "rápido?");
+    assert.equal(direct.text, "cora direto");
+    assert.ok(Date.now() - started < 2000, "a conversa direta não esperou o grupo");
+    assert.ok(t.neoterm.core.engine.running.includes("beto"), "o beto ainda falava no grupo");
+    // E a cora fala no grupo depois do beto.
+    await waitFor(async () => (await groupMessages()).at(-1)?.text === "cora no grupo");
+    const tail = (await groupMessages()).slice(-2).map((message) => message.text);
+    assert.deepEqual(tail, ["beto falou no grupo", "cora no grupo"]);
+    await settle();
+    setScript({});
+  });
+
+  it("ask_agent para quem só espera a vez do grupo é respondido, e tudo termina", async () => {
+    // A rita fala primeiro e segura o grupo; o beto, chamado junto, espera a vez no grupo sem
+    // segurar a dele: responde à consulta da rita e depois fala no grupo.
+    setScript({ rita: ask("beto", "pode ver o deploy?"), beto: ["deploy ok", "beto viu no grupo"] });
     await t.api("/groups/obra/messages", { body: { text: "@rita e @beto, vejam o deploy" } });
-    const rita = await waitFor(async () => (await groupMessages()).find((message) => message.agent === "rita" && message.text.includes("beto está ocupado agora")));
-    assert.ok(Date.now() - posted < 2500, "recusou sem esperar a espera do ask_agent");
+    const rita = await waitFor(async () => (await groupMessages()).find((message) => message.agent === "rita" && message.text.includes("beto respondeu:\n\ndeploy ok")));
     const beto = await waitFor(async () => (await groupMessages()).find((message) => message.text === "beto viu no grupo"));
     assert.ok(rita.createdAt < beto.createdAt);
     await settle();
+    setScript({});
+  });
+
+  it("ask_agent para quem está ocupado em outro lugar recusa na hora", async () => {
+    setScript({ beto: "!dormir 2000\nterminei", rita: ask("beto", "tem um minuto?") });
+    const busy = t.neoterm.chat("beto", "trabalha um pouco");
+    await waitFor(() => t.neoterm.core.engine.running.includes("beto"));
+    const started = Date.now();
+    await t.api("/groups/obra/messages", { body: { text: "@rita pergunta ao beto" } });
+    await waitFor(async () => (await groupMessages()).find((message) => message.agent === "rita" && message.text.includes("beto está ocupado agora")));
+    assert.ok(Date.now() - started < 1800, "recusou sem esperar o turno do beto");
+    await busy;
+    await settle();
+    setScript({});
+  });
+
+  it("uma chamada que chega com o turno dele já em andamento gera outro turno", async () => {
+    setScript({ beto: ["!dormir 1500\nprimeira resposta", "segunda resposta"] });
+    const before = (await groupMessages()).length;
+    await t.api("/groups/obra/messages", { body: { text: "@beto um" } });
+    await waitFor(() => t.neoterm.core.engine.running.includes("beto"));
+    await t.api("/groups/obra/messages", { body: { text: "@beto dois" } });
+    await waitFor(async () => (await groupMessages()).at(-1)?.text === "segunda resposta");
+    await settle();
+    assert.deepEqual(
+      (await groupMessages()).slice(before).map((message) => message.text),
+      ["@beto um", "@beto dois", "primeira resposta", "segunda resposta"],
+    );
     setScript({});
   });
 });

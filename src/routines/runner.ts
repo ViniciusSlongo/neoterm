@@ -1,4 +1,5 @@
 import { eq, sql } from "drizzle-orm";
+import { wakeInChat } from "../agents/deliver.ts";
 import { loadAgent } from "../agents/identity.ts";
 import { raiseAttention } from "../attention.ts";
 import { agentKey, type Core } from "../core.ts";
@@ -162,7 +163,7 @@ export class RoutineRunner {
 
   /** Um retorno que o agente agendou para si. */
   async fireFollowup(followup: Followup): Promise<TurnOutcome | undefined> {
-    const { db, engine, bus } = this.#core;
+    const { db, bus } = this.#core;
     const [claimed] = await db
       .update(followups)
       .set({ status: "running" })
@@ -195,21 +196,10 @@ export class RoutineRunner {
         return group ? await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction) : undefined;
       }
       bus.changed("messages", { kind: "agent", slug: agentRow.slug });
-      return await engine.queue.run([agentKey(agentRow.slug)], async () => {
-        const agent = await loadAgent(agentRow.slug);
-        const base = `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`;
-        const prompt = await withNotices(db, conversation.id, agentRow.id, base);
-        return engine.execute({
-          agent,
-          agentRow,
-          conversationId: conversation.id,
-          scope: { kind: "agent", slug: agentRow.slug },
-          trigger: "followup",
-          mode: "unattended",
-          prompt,
-          cwd: agent.workspace,
-          session: conversationSession(db, conversation),
-        });
+      return await wakeInChat(this.#core, {
+        slug: agentRow.slug,
+        conversationId: conversation.id,
+        prompt: `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`,
       });
     } finally {
       await finish("done");

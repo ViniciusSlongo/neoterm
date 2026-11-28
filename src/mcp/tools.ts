@@ -160,8 +160,8 @@ export function neotermTools(deps: {
             run: (caller: ToolCaller, args: Record<string, unknown>) =>
               asAnswer(async () => {
                 const result = await deps.ask!(caller, String(args.agent), String(args.question));
-                if (result.answered) return `${String(args.agent).replace(/^@/, "")} respondeu:\n\n${result.text}`;
-                return result.pending ? `Resposta a caminho: ${result.reason}.` : `Sem resposta: ${result.reason}.`;
+                if (result.status === "answered") return `${String(args.agent).replace(/^@/, "")} respondeu:\n\n${result.text}`;
+                return result.status === "pending" ? `Resposta a caminho: ${result.reason}.` : `Sem resposta: ${result.reason}.`;
               }),
           } satisfies ToolDefinition,
         ]

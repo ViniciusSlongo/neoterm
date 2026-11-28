@@ -12,6 +12,8 @@ const { httpApi } = await import("../src/tui/api.ts");
 const { cronFromValues } = await import("../src/tui/forms.ts");
 const { formKey } = await import("../src/tui/form.ts");
 const { newRoutineForm } = await import("../src/tui/forms.ts");
+const { messages } = await import("../src/db/schema.ts");
+const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 
 const KEY = {
   enter: "\r",
@@ -415,6 +417,25 @@ describe("a interface", () => {
     assert.match(frame(), /• primeiro item/);
     assert.match(frame(), /const x = 1;/);
     setScript({});
+  });
+
+  it("a resposta entregue de uma consulta aparece num bloco, com o título e o texto em linhas", async () => {
+    const row = await ensureAgentRow(t.db, "analista");
+    const conversation = await mainConversation(t.db, row!.id);
+    await t.db.insert(messages).values({
+      conversationId: conversation.id,
+      author: "system",
+      agentId: row!.id,
+      text: "analista perguntou a dev: o deploy passou?\n\ndev respondeu:\n\nDeploy **verde**, versão 1.2.3.",
+      meta: { notice: "delivery", delivery: { from: "dev", title: "Resposta de dev à consulta de analista" } },
+    });
+    t.neoterm.core.bus.changed("messages", { kind: "agent", slug: "analista" });
+    await seen("Resposta de dev à consulta de analista");
+    const lines = frame().split("\n");
+    const at = (text: string) => lines.findIndex((line) => line.includes(text));
+    assert.ok(at("analista perguntou a dev: o deploy passou?") >= 0, frame());
+    assert.ok(at("dev respondeu:") > at("analista perguntou a dev: o deploy passou?"), frame());
+    assert.ok(at("Deploy verde, versão 1.2.3.") > at("dev respondeu:"), frame());
   });
 
   it(":processes mostra o que o agente deixou rodando e encerra com x confirmado", async () => {
