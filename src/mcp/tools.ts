@@ -152,7 +152,7 @@ export function neotermTools(deps: {
           {
             name: "ask_agent",
             description:
-              "Consulta outro agente do neoterm e espera a resposta dele. Use quando a resposta depende do trabalho, das pastas ou do que outro agente sabe. Ele responde num turno dele, e a troca fica registrada na conversa dele com a pessoa. Recusa se ele estiver ocupado ou pausado.",
+              "Consulta outro agente do neoterm e espera a resposta dele. Use quando a resposta depende do trabalho, das pastas ou do que outro agente sabe. Ele responde num turno dele, e a troca fica registrada na conversa dele com a pessoa. Se ele demorar mais que uns 45 s, a chamada volta dizendo que a resposta está a caminho: ela chega depois nesta conversa e você é acordado para continuar. Recusa se ele estiver ocupado ou pausado.",
             schema: z.object({
               agent: z.string().min(1).describe("O nome (slug) do agente a consultar"),
               question: z.string().min(1).describe("A pergunta, completa: ele não vê esta conversa"),
@@ -160,7 +160,8 @@ export function neotermTools(deps: {
             run: (caller: ToolCaller, args: Record<string, unknown>) =>
               asAnswer(async () => {
                 const result = await deps.ask!(caller, String(args.agent), String(args.question));
-                return result.answered ? `${String(args.agent).replace(/^@/, "")} respondeu:\n\n${result.text}` : `Sem resposta: ${result.reason}.`;
+                if (result.answered) return `${String(args.agent).replace(/^@/, "")} respondeu:\n\n${result.text}`;
+                return result.pending ? `Resposta a caminho: ${result.reason}.` : `Sem resposta: ${result.reason}.`;
               }),
           } satisfies ToolDefinition,
         ]

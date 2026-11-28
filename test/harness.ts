@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +40,7 @@ const { createAgent } = await import("../src/agents/identity.ts");
 
 export type TestNeoterm = Awaited<ReturnType<typeof startNeoterm>>;
 
-export async function startNeoterm(options: { now?: () => Date; askTimeoutMs?: number; idleMs?: number } = {}) {
+export async function startNeoterm(options: { now?: () => Date; askWaitMs?: number; idleMs?: number } = {}) {
   const connection = connect();
   await applyMigrations(connection);
   const neoterm = new Neoterm(connection.db, options);
@@ -88,7 +88,9 @@ export async function makeAgent(
   });
 }
 
+/** O roteiro do claude falso; uma lista recomeça do primeiro item a cada setScript. */
 export function setScript(script: Record<string, string | string[]>): void {
+  for (const agent of Object.keys(script)) rmSync(join(FAKE_STATE, `counter-${agent}.txt`), { force: true });
   writeFileSync(SCRIPT_FILE, JSON.stringify(script));
 }
 

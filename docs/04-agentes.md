@@ -64,7 +64,8 @@ O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça 
 ## Consultar outro agente
 
 Peça na conversa: "pergunta ao dev onde está a planilha". O agente consulta o outro com
-`ask_agent` e responde com o que ele disse. A troca fica na conversa do consultado.
+`ask_agent` e responde com o que ele disse. A troca fica na conversa do consultado. Se o outro
+demorar, a resposta chega depois, na conversa de quem perguntou, e ele continua de onde parou.
 
 ## Subagentes
 

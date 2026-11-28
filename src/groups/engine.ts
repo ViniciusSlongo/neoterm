@@ -22,7 +22,10 @@ import { type GroupDetail, getGroup, getGroupById, markSeen } from "./store.ts";
  * gastam a cota do plano sem avançar.
  *
  * UM DE CADA VEZ. Um grupo fala um agente por vez (fila do grupo), e um agente nunca roda dois
- * turnos ao mesmo tempo (fila do agente), esteja onde estiver.
+ * turnos ao mesmo tempo (fila do agente), esteja onde estiver. Um turno de grupo pega a vez do
+ * agente antes da do grupo: um agente ocupado em outro lugar (a conversa direta, uma rotina) espera
+ * sem segurar o grupo, e os outros membros seguem falando. Todo caminho com as duas chaves pega
+ * nessa ordem, então ninguém fica esperando em círculo.
  */
 
 export const MAX_HOPS = 30;
@@ -33,8 +36,17 @@ type Hop = {
   /** Quantas falas de agentes desde a última da pessoa (ou da rotina) que começou isto. */
   hops: number;
   calledBy?: string;
+  /**
+   * Quando chegou a mensagem que chamou este turno (da pessoa ou de um colega). Chamado duas vezes
+   * antes de falar, o primeiro turno já lê as duas chamadas; o segundo pode rodar depois de outros
+   * falarem (ele espera a vez do agente, e os outros passam na frente no grupo) e não responde de novo.
+   */
+  calledAt?: Date;
   routine?: Routine;
-  followupReason?: string;
+  /** Num turno que o próprio agente pediu (um retorno, uma entrega): o que dizer a ele. */
+  call?: string;
+  /** Na hora em que o turno começa, antes de tudo (a entrega põe o texto na conversa aqui). */
+  onStart?: (agentId: string) => Promise<void>;
 };
 
 export class GroupEngine {
@@ -65,12 +77,14 @@ export class GroupEngine {
         text,
         meta: mentions.agents.length > 0 ? { mentions: mentions.agents } : {},
       })
-      .returning({ id: messages.id });
+      .returning({ id: messages.id, createdAt: messages.createdAt });
     await resolveGroupAttention(db, bus, group.id);
     bus.changed("messages", this.#scope(group));
     const coordinator = group.members.find((member) => member.coordinator) ?? group.members[0];
     const responders = mentions.agents.length > 0 ? mentions.agents : coordinator ? [coordinator.agent.slug] : [];
-    for (const responder of responders) void this.#schedule(group.id, responder, { origin: "person", hops: 0 });
+    for (const responder of responders) {
+      void this.#schedule(group.id, responder, { origin: "person", hops: 0, ...(message ? { calledAt: message.createdAt } : {}) });
+    }
     return { messageId: message?.id ?? "", responders };
   }
 
@@ -88,16 +102,23 @@ export class GroupEngine {
     return this.#schedule(group.id, agentSlug, { origin: "routine", hops: 0, routine });
   }
 
-  /** Um retorno que o agente agendou dentro do grupo. */
-  async runFollowup(group: GroupDetail, agentSlug: string, reason: string): Promise<TurnOutcome | undefined> {
-    return this.#schedule(group.id, agentSlug, { origin: "followup", hops: 0, followupReason: reason });
+  /** Um retorno que o agente agendou dentro do grupo, com o que ele deixou para fazer. */
+  async runFollowup(group: GroupDetail, agentSlug: string, reason: string, instruction?: string | null): Promise<TurnOutcome | undefined> {
+    const todo = instruction?.trim() ? `\nO que fazer: ${instruction.trim()}` : "";
+    return this.wake(group, agentSlug, `Você agendou um retorno neste grupo.\nMotivo: ${reason}${todo}\n\nFaça o que tinha ficado e responda no grupo.`);
+  }
+
+  /** Acorda um agente no grupo com um recado só para ele (um retorno, uma resposta que chegou). */
+  async wake(group: GroupDetail, agentSlug: string, call: string, onStart?: (agentId: string) => Promise<void>): Promise<TurnOutcome | undefined> {
+    return this.#schedule(group.id, agentSlug, { origin: "followup", hops: 0, call, ...(onStart ? { onStart } : {}) });
   }
 
   async #schedule(groupId: string, slug: string, hop: Hop): Promise<TurnOutcome | undefined> {
     this.#inFlight.set(groupId, (this.#inFlight.get(groupId) ?? 0) + 1);
     this.#core.bus.changed("groups");
     try {
-      return await this.#core.engine.queue.run([groupKey(groupId), agentKey(slug)], () => this.#turn(groupId, slug, hop));
+      // A vez do agente antes da do grupo (ver "UM DE CADA VEZ").
+      return await this.#core.engine.queue.run([agentKey(slug), groupKey(groupId)], () => this.#turn(groupId, slug, hop));
     } catch (error) {
       console.error(`grupo: o turno de ${slug} falhou: ${errorMessage(error)}`);
       return undefined;
@@ -116,6 +137,7 @@ export class GroupEngine {
     const member = group.members.find((candidate) => candidate.agent.slug === slug);
     if (!member) return undefined;
     const scope = this.#scope(group);
+    await hop.onStart?.(member.agent.id);
 
     if (member.agent.pausedAt && (hop.calledBy || hop.origin !== "person")) {
       await this.#notice(group, `${slug} está pausado e não respondeu.`, { notice: "agent_paused" });
@@ -137,7 +159,8 @@ export class GroupEngine {
 
     const agent = await loadAgent(slug);
     const delta = await this.#unread(group, member.agent.id, member.lastSeenAt);
-    if (delta.length === 0 && !hop.followupReason) return undefined;
+    const answered = hop.calledAt !== undefined && member.lastSeenAt !== null && member.lastSeenAt >= hop.calledAt;
+    if ((delta.length === 0 || answered) && !hop.call) return undefined;
     const lastSeen = delta.at(-1)?.createdAt;
     if (lastSeen) await markSeen(db, group.id, member.agent.id, lastSeen);
 
@@ -169,8 +192,14 @@ export class GroupEngine {
         ...(mentions.person ? { asksPerson: true } : {}),
         ...(hop.hops === 0 && hop.routine ? { routineId: hop.routine.id } : {}),
       };
+      let calledAt: Date | undefined;
       if (Object.keys(meta).length > 0) {
-        await db.update(messages).set({ meta }).where(eq(messages.id, outcome.messageId));
+        const [updated] = await db
+          .update(messages)
+          .set({ meta })
+          .where(eq(messages.id, outcome.messageId))
+          .returning({ createdAt: messages.createdAt });
+        calledAt = updated?.createdAt;
       }
       if (mentions.person) {
         await raiseAttention(db, bus, {
@@ -185,6 +214,7 @@ export class GroupEngine {
           origin: hop.origin,
           hops: hop.hops + 1,
           calledBy: slug,
+          ...(calledAt ? { calledAt } : {}),
           ...(hop.routine ? { routine: hop.routine } : {}),
         });
       }
@@ -268,7 +298,7 @@ export function renderUnread(
   });
   const header = lines.length > 0 ? `Mensagens novas em #${group.slug}:\n\n${lines.join("\n\n")}\n\n` : "";
   let call: string;
-  if (hop.followupReason) call = `Você agendou um retorno neste grupo. Motivo: ${hop.followupReason}. Faça o que tinha ficado e responda no grupo.`;
+  if (hop.call) call = hop.call;
   else if (hop.calledBy) call = `${hop.calledBy} chamou você (@${self}). Responda no grupo.`;
   else if (hop.origin === "routine") call = "Esta é uma rotina sua: faça o que ela pede e responda no grupo.";
   else call = "A pessoa escreveu no grupo. Responda no grupo.";

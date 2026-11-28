@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { argOf, fakeCalls, makeAgent, makeFolder, startNeoterm, type TestNeoterm } from "./harness.ts";
@@ -103,6 +103,27 @@ describe("skills do time", () => {
     const current = (await teamSkills(repo))!.pluginDir;
     assert.ok(!existsSync(old), "a versão de dois dias atrás deveria sair");
     assert.ok(existsSync(recent), "a versão recente deveria ficar");
+    assert.ok(existsSync(current));
+  });
+
+  it("a poda conta o dia desde o último uso: a versão extraída há dois dias e usada agora fica", async () => {
+    const repo = makeSkillsRepo("skills-em-uso");
+    const inUse = (await teamSkills(repo))!.pluginDir;
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    utimesSync(inUse, twoDaysAgo, twoDaysAgo);
+    // Um turno começa com ela agora: o uso renova a data, mesmo com a pasta só leitura.
+    const before = Date.now();
+    assert.equal((await teamSkills(repo))!.pluginDir, inUse);
+    assert.equal(statSync(inUse).mode & 0o222, 0, "a cópia continua só leitura");
+    assert.ok(statSync(inUse).mtimeMs >= before - 1000, "o uso deveria renovar a data da versão");
+    // Uma versão sem uso há dois dias continua saindo.
+    commitMode(repo, "intermediária\n");
+    const idle = (await teamSkills(repo))!.pluginDir;
+    utimesSync(idle, twoDaysAgo, twoDaysAgo);
+    commitMode(repo, "nova\n");
+    const current = (await teamSkills(repo))!.pluginDir;
+    assert.ok(existsSync(inUse), "a versão usada há pouco deveria ficar");
+    assert.ok(!existsSync(idle), "a versão sem uso há dois dias deveria sair");
     assert.ok(existsSync(current));
   });
 

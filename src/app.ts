@@ -1,4 +1,5 @@
 import { askAgent } from "./agents/ask.ts";
+import { deliver } from "./agents/deliver.ts";
 import { chatWithAgent } from "./agents/chat.ts";
 import type { Core } from "./core.ts";
 import { connect } from "./db/client.ts";
@@ -26,7 +27,7 @@ export class Neoterm {
   #planUsage: PlanUsage | null = null;
   readonly #startedAt = new Date();
 
-  constructor(db: ReturnType<typeof connect>["db"], options: { now?: () => Date; askTimeoutMs?: number; idleMs?: number } = {}) {
+  constructor(db: ReturnType<typeof connect>["db"], options: { now?: () => Date; askWaitMs?: number; idleMs?: number } = {}) {
     const bus = new EventBus();
     const now = options.now ?? (() => new Date());
     this.hub = new McpHub(
@@ -35,7 +36,10 @@ export class Neoterm {
         bus,
         now,
         ask: (caller, to, question) =>
-          askAgent(this.core, caller, to, question, options.askTimeoutMs ? { timeoutMs: options.askTimeoutMs } : {}),
+          askAgent(this.core, caller, to, question, {
+            ...(options.askWaitMs !== undefined ? { waitMs: options.askWaitMs } : {}),
+            deliver: (delivery) => deliver(this.core, this.groups, delivery),
+          }),
       }),
     );
     const engine = new TurnEngine({ db, bus, hub: this.hub, mcpUrl: () => this.#mcpUrl });

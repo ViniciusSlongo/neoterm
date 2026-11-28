@@ -243,9 +243,31 @@ function renderConsult(message: ViewMessage, timeZone: string): ReactNode {
   );
 }
 
+/** Algo entregue ao agente (a resposta atrasada de uma consulta): o que é, de quem, e o texto. */
+function renderDelivery(message: ViewMessage, delivery: { from: string; title: string }, timeZone: string): ReactNode {
+  return h(
+    Box,
+    {
+      key: message.id,
+      flexDirection: "column",
+      marginBottom: 1,
+      flexShrink: 0,
+      paddingX: 1,
+      borderStyle: "bold",
+      borderTop: false,
+      borderRight: false,
+      borderBottom: false,
+      borderColor: theme.accent,
+    },
+    h(Text, { wrap: "truncate-end" }, h(Text, { color: theme.accent, bold: true }, delivery.title), h(Text, { color: theme.muted }, `  ${clock(message.createdAt, timeZone)}`)),
+    renderMarkdown(message.text, `d${message.id}`),
+  );
+}
+
 function renderMessage(message: ViewMessage, inGroup: boolean, timeZone: string): ReactNode {
   const time = h(Text, { color: theme.muted }, `  ${clock(message.createdAt, timeZone)}`);
   if (message.meta.fromAgent) return renderConsult(message, timeZone);
+  if (message.meta.delivery) return renderDelivery(message, message.meta.delivery, timeZone);
   switch (message.author) {
     case "person":
       return renderPerson(message, inGroup, timeZone);

@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { fakeCalls, makeAgent, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+
+const { messages } = await import("../src/db/schema.ts");
 
 let t: TestNeoterm;
 before(async () => {
-  t = await startNeoterm({ askTimeoutMs: 2500 });
+  t = await startNeoterm({ askWaitMs: 2500 });
   for (const slug of ["ana", "bia", "caio", "duda"]) await makeAgent(slug, { title: `Função de ${slug}` });
 });
 after(() => t.close());
 
 const ask = (agent: string, question: string) => `!mcp ask_agent ${JSON.stringify({ agent, question })}`;
-type Message = { author: string; text: string; meta: { fromAgent?: string } };
+type Message = { author: string; text: string; createdAt: string; meta: { fromAgent?: string; delivery?: { from: string; title: string } } };
 const messagesOf = async (slug: string) => (await t.api<{ messages: Message[] }>(`/agents/${slug}/messages`)).body.messages;
+const groupMessagesOf = async (slug: string) => (await t.api<{ messages: Message[] }>(`/groups/${slug}/messages`)).body.messages;
 const lastCall = (agent: string) => fakeCalls().filter((call) => call.agent === agent).at(-1)!;
 
 describe("um agente consulta outro (ask_agent)", () => {
@@ -76,11 +79,103 @@ describe("um agente consulta outro (ask_agent)", () => {
     setScript({});
   });
 
-  it("passado o tempo máximo, quem perguntou segue e a resposta fica na conversa do outro", async () => {
-    setScript({ caio: "!dormir 4000\nresposta demorada" });
+  it("passada a espera, a chamada volta dizendo que a resposta está a caminho; ela chega a quem perguntou, que é acordado", async () => {
+    setScript({ caio: "!dormir 4500\nresposta demorada" });
+    const asked = Date.now();
     const outcome = await t.neoterm.chat("ana", ask("caio", "isso demora?"));
-    assert.match(outcome.text, /Sem resposta: caio ainda está trabalhando na resposta/);
-    await waitFor(async () => (await messagesOf("caio")).some((message) => message.text === "resposta demorada"), 10_000);
+    assert.ok(Date.now() - asked < 4500, "a chamada volta antes de o caio terminar");
+    assert.match(outcome.text, /\[ask_agent\] Resposta a caminho: caio ainda está trabalhando nisso\. A resposta vai chegar nesta conversa quando ele terminar, e você vai ser acordado/);
+    const delivered = await waitFor(async () => (await messagesOf("ana")).find((message) => message.meta.delivery?.from === "caio"), 10_000);
+    assert.equal(delivered.meta.delivery?.title, "Resposta de caio à sua consulta pelo ask_agent");
+    assert.equal(delivered.text, "Você perguntou: isso demora?\n\ncaio respondeu:\n\nresposta demorada");
+    // ana é acordada com a pergunta e a resposta no prompt, e responde de novo.
+    const wake = await waitFor(() => fakeCalls().find((call) => call.agent === "ana" && call.prompt.startsWith("[Resposta de caio à sua consulta pelo ask_agent]")));
+    assert.match(wake.prompt, /caio respondeu:\n\nresposta demorada\n\nContinue o que dependia disso e diga para a pessoa o que fez\.$/);
+    const list = await waitFor(async () => {
+      const all = await messagesOf("ana");
+      return all.at(-1)?.text.startsWith("eco: Continue o que dependia disso") ? all : undefined;
+    });
+    // Na conversa: a resposta da ana, a entrega, a resposta ao ser acordada; o aviso não se repete.
+    assert.deepEqual(
+      list.slice(-3).map((message) => message.meta.delivery ? "entrega" : message.author),
+      ["agent", "entrega", "agent"],
+    );
+    const runs = (await t.api<{ runs: { trigger: string }[] }>("/agents/ana/runs")).body.runs;
+    assert.equal(runs[0]?.trigger, "followup");
+    setScript({});
+  });
+
+  it("se quem perguntou ainda está no turno em que perguntou, a resposta é entregue logo depois dele", async () => {
+    setScript({
+      duda: [`${ask("caio", "e esse?")}\n!dormir 3000\nsegui fazendo outra coisa`, "recebi a resposta"],
+      caio: "!dormir 4000\noutra resposta demorada",
+    });
+    const outcome = await t.neoterm.chat("duda", "pergunta ao caio");
+    assert.match(outcome.text, /Resposta a caminho[\s\S]*segui fazendo outra coisa/);
+    // caio terminou antes da duda: a entrega esperou o turno dela acabar.
+    const caioAnswer = (await messagesOf("caio")).find((message) => message.text === "outra resposta demorada");
+    const dudaTurn = (await messagesOf("duda")).find((message) => message.text.endsWith("segui fazendo outra coisa"));
+    assert.ok(caioAnswer && dudaTurn && caioAnswer.createdAt < dudaTurn.createdAt, "o caio respondeu com a duda ainda no turno");
+    await waitFor(async () => (await messagesOf("duda")).at(-1)?.text === "recebi a resposta");
+    const list = await messagesOf("duda");
+    assert.equal(list.at(-2)?.meta.delivery?.from, "caio");
+    assert.match(list.at(-2)!.text, /caio respondeu:\n\noutra resposta demorada/);
+    setScript({});
+  });
+
+  it("se o consultado falha depois da espera, a falha é entregue do mesmo jeito", async () => {
+    setScript({ caio: "!dormir 3500\n!falhar caiu no meio" });
+    const start = fakeCalls().length;
+    const outcome = await t.neoterm.chat("bia", ask("caio", "vai dar certo?"));
+    assert.match(outcome.text, /Resposta a caminho/);
+    const delivered = await waitFor(async () => (await messagesOf("bia")).find((message) => message.meta.delivery?.from === "caio"), 10_000);
+    assert.equal(delivered.meta.delivery?.title, "caio não conseguiu responder à sua consulta");
+    assert.match(delivered.text, /^Você perguntou: vai dar certo\?\n\nErro: caiu no meio/);
+    await waitFor(() => fakeCalls().slice(start).some((call) => call.agent === "bia" && call.prompt.startsWith("[caio não conseguiu responder à sua consulta]")));
+    setScript({});
+  });
+
+  it("quem perguntou pausado quando a resposta chega: ela fica na conversa, sem turno", async () => {
+    setScript({ caio: "!dormir 3500\nresposta para quem pausou" });
+    const outcome = await t.neoterm.chat("bia", ask("caio", "e agora?"));
+    assert.match(outcome.text, /Resposta a caminho/);
+    await t.api("/agents/bia/pause", { body: {} });
+    const before = fakeCalls().filter((call) => call.agent === "bia").length;
+    await waitFor(async () => (await messagesOf("bia")).some((message) => message.text.includes("resposta para quem pausou")), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(fakeCalls().filter((call) => call.agent === "bia").length, before);
+    await t.api("/agents/bia/resume", { body: {} });
+    setScript({});
+  });
+
+  it("quem perguntou excluído quando a resposta chega: ela é descartada, sem turno nem erro", async () => {
+    await makeAgent("eva", {});
+    setScript({ caio: "!dormir 3500\nresposta para quem saiu" });
+    const outcome = await t.neoterm.chat("eva", ask("caio", "ainda vale?"));
+    assert.match(outcome.text, /Resposta a caminho/);
+    assert.equal((await t.api("/agents/eva", { method: "DELETE", body: { confirm: true } })).status, 200);
+    const before = fakeCalls().filter((call) => call.agent === "eva").length;
+    await waitFor(async () => (await messagesOf("caio")).some((message) => message.text === "resposta para quem saiu"), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(fakeCalls().filter((call) => call.agent === "eva").length, before);
+    const delivered = (await t.db.select().from(messages)).filter((message) => message.meta.delivery && message.text.includes("ainda vale?"));
+    assert.equal(delivered.length, 0);
+    setScript({});
+  });
+
+  it("num grupo, a resposta entra no grupo e o turno de grupo acorda quem perguntou", async () => {
+    await t.api("/groups", { body: { slug: "consulta", folder: makeFolder("grupo-consulta"), members: ["ana", "duda"] } });
+    setScript({ ana: [ask("caio", "pode olhar o grupo?"), "vi a resposta no grupo"], caio: "!dormir 4000\nolhei" });
+    const start = fakeCalls().length;
+    await t.api("/groups/consulta/messages", { body: { text: "@ana pergunta ao caio" } });
+    const wake = await waitFor(() => fakeCalls().slice(start).find((call) => call.agent === "ana" && call.prompt.includes("[Resposta de caio à sua consulta pelo ask_agent]")), 15_000);
+    assert.match(wake.prompt, /caio respondeu:\n\nolhei\n\nContinue o que dependia disso e responda no grupo\.$/);
+    await waitFor(async () => (await groupMessagesOf("consulta")).at(-1)?.text === "vi a resposta no grupo");
+    const group = await groupMessagesOf("consulta");
+    assert.deepEqual(
+      group.slice(-3).map((message) => message.meta.delivery ? "entrega" : message.author),
+      ["agent", "entrega", "agent"],
+    );
     setScript({});
   });
 });

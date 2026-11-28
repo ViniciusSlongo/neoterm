@@ -106,7 +106,8 @@ export async function withNotices(db: Database, conversationId: string, agentId:
         ),
       )
       .orderBy(asc(messages.createdAt))
-  ).filter((message) => message.meta.notice !== "followup");
+    // Retornos e entregas vão no prompt do próprio turno que os traz; aqui seriam repetidos.
+  ).filter((message) => message.meta.notice !== "followup" && message.meta.notice !== "delivery");
   if (notices.length === 0) return prompt;
   return `[Avisos do neoterm desde a sua última resposta]\n${notices.map((notice) => `- ${notice.text}`).join("\n")}\n\n${prompt}`;
 }

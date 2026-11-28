@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { absolutePath, exists, NEOTERM_HOME, readOptional } from "./config.ts";
@@ -18,7 +18,10 @@ import { absolutePath, exists, NEOTERM_HOME, readOptional } from "./config.ts";
 export const SKILLS_DIR = join(NEOTERM_HOME, "skills");
 const BRANCH = "main";
 const MODE_FILE = "MODO.md";
-/** Uma versão substituída fica por um dia: um turno que começou com ela ainda pode estar lendo. */
+/**
+ * Uma versão substituída fica por um dia desde o último uso (o mtime da pasta, renovado a cada
+ * turno que a usa): um turno que começou com ela ainda pode estar lendo.
+ */
 const KEEP_MS = 24 * 60 * 60_000;
 const TEMPORARY = ".tmp-";
 
@@ -38,6 +41,10 @@ export async function teamSkills(configured: string | undefined): Promise<TeamSk
     }
     const pluginDir = join(SKILLS_DIR, commit);
     if (!(await exists(pluginDir))) await extractOnce(repo, commit, pluginDir);
+    // Marca o uso: a poda conta o dia a partir daqui. Funciona com a pasta só leitura (quem é dono
+    // pode mudar as datas), e uma falha aqui não impede o turno.
+    const now = new Date();
+    await utimes(pluginDir, now, now).catch(() => {});
     const mode = await readOptional(join(pluginDir, MODE_FILE));
     return { commit, pluginDir, ...(mode ? { mode } : {}) };
   } catch (error) {

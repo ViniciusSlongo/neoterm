@@ -192,7 +192,7 @@ export class RoutineRunner {
       if (conversation.groupId) {
         const group = await getGroupById(db, conversation.groupId);
         bus.changed("messages", { kind: "group", slug: group?.slug ?? "" });
-        return group ? await this.#groups.runFollowup(group, agentRow.slug, followup.reason) : undefined;
+        return group ? await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction) : undefined;
       }
       bus.changed("messages", { kind: "agent", slug: agentRow.slug });
       return await engine.queue.run([agentKey(agentRow.slug)], async () => {

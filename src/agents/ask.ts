@@ -1,6 +1,7 @@
 import { agentKey, type Core } from "../core.ts";
 import { messages } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
+import type { Delivery } from "./deliver.ts";
 import { conversationSession, ensureAgentRow, mainConversation } from "../store/conversations.ts";
 import { AgentNotFound, AgentProblem, listAgents, loadAgent } from "./identity.ts";
 
@@ -14,10 +15,13 @@ import { AgentNotFound, AgentProblem, listAgents, loadAgent } from "./identity.t
  *   segura a própria fila enquanto espera; se o outro estivesse esperando por ele, os dois
  *   travariam. Recusar em vez de esperar corta isso.
  * - Sem cadeia: quem responde uma consulta não consulta mais ninguém (profundidade 1).
- * - Um tempo máximo: passado dele, quem perguntou segue, e a resposta fica na conversa do outro.
+ * - Antes do corte do Claude Code: quem chama uma ferramenta desiste dela em 60 s ("The operation
+ *   timed out."). O neoterm espera a resposta só até ASK_WAIT_MS; passado disso, devolve que ela
+ *   está a caminho, e quando o consultado termina a resposta é entregue na conversa de quem
+ *   perguntou, que é acordado para continuar (src/agents/deliver.ts).
  */
 
-export const ASK_TIMEOUT_MS = 10 * 60_000;
+export const ASK_WAIT_MS = 45_000;
 
 export class AskRefused extends Error {
   constructor(message: string) {
@@ -26,7 +30,8 @@ export class AskRefused extends Error {
   }
 }
 
-export type AskResult = { answered: true; text: string } | { answered: false; reason: string };
+/** `pending`: ele ainda trabalha nisso; a resposta vai ser entregue depois. */
+export type AskResult = { answered: true; text: string } | { answered: false; reason: string; pending?: boolean };
 
 async function others(slug: string): Promise<string> {
   const names = (await listAgents()).agents.map((agent) => agent.slug).filter((name) => name !== slug);
@@ -38,7 +43,7 @@ export async function askAgent(
   caller: ToolCaller,
   to: string,
   question: string,
-  options: { timeoutMs?: number } = {},
+  options: { waitMs?: number; deliver: (delivery: Delivery) => Promise<unknown> },
 ): Promise<AskResult> {
   const target = to.trim().replace(/^@/, "");
   if (target === caller.slug) throw new AskRefused("você não pode consultar a si mesmo");
@@ -90,21 +95,34 @@ export async function askAgent(
     });
   });
 
-  const timeoutMs = options.timeoutMs ?? ASK_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  const waited = new Promise<"later">((resolve) => {
+    timer = setTimeout(() => resolve("later"), options.waitMs ?? ASK_WAIT_MS);
   });
-  try {
-    const outcome = await Promise.race([turn, timeout]);
-    if (outcome === "timeout") {
-      // O turno do outro continua; a resposta vai ficar na conversa dele.
-      void turn.catch(() => {});
-      return { answered: false, reason: `${agent.slug} ainda está trabalhando na resposta; ela vai ficar na conversa dele com a pessoa` };
-    }
+  const outcome = await Promise.race([turn.catch((error: unknown) => error as Error), waited]);
+  clearTimeout(timer);
+  if (outcome !== "later") {
+    if (outcome instanceof Error) return { answered: false, reason: `${agent.slug} não conseguiu responder: ${outcome.message}` };
     if (!outcome.ok) return { answered: false, reason: `${agent.slug} não conseguiu responder: ${outcome.error ?? "erro desconhecido"}` };
     return { answered: true, text: outcome.text };
-  } finally {
-    clearTimeout(timer);
   }
+
+  // Passou da espera: a resposta segue para a conversa de quem perguntou quando ele terminar.
+  const asked = question.length > 300 ? `${question.slice(0, 299)}…` : question;
+  const handOver = (title: string, body: string) =>
+    options
+      .deliver({ slug: caller.slug, conversationId: caller.conversationId, from: agent.slug, title, text: `Você perguntou: ${asked}\n\n${body}` })
+      .catch((error: unknown) => console.error(`ask_agent: não entreguei a resposta de ${agent.slug} a ${caller.slug}: ${(error as Error).message}`));
+  void turn.then(
+    (late) =>
+      late.ok
+        ? handOver(`Resposta de ${agent.slug} à sua consulta pelo ask_agent`, `${agent.slug} respondeu:\n\n${late.text}`)
+        : handOver(`${agent.slug} não conseguiu responder à sua consulta`, `Erro: ${late.error ?? "erro desconhecido"}`),
+    (error: unknown) => handOver(`${agent.slug} não conseguiu responder à sua consulta`, `Erro: ${(error as Error).message}`),
+  );
+  return {
+    answered: false,
+    pending: true,
+    reason: `${agent.slug} ainda está trabalhando nisso. A resposta vai chegar nesta conversa quando ele terminar, e você vai ser acordado para continuar; não pergunte de novo`,
+  };
 }
