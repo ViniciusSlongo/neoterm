@@ -68,8 +68,10 @@ export type TurnOutcome = {
 };
 
 /**
- * Filas por chave. Um turno pega todas as chaves que pede, em ordem: o agente nunca roda dois
- * turnos na mesma hora, e um grupo fala um de cada vez.
+ * Filas por chave: o agente nunca roda dois turnos na mesma hora, e um grupo fala um de cada vez.
+ * `run` com várias chaves pega uma depois da outra e segura a primeira enquanto espera a próxima:
+ * quem precisa de duas não usa isso, e espera sem segurar nenhuma (ver #schedule em
+ * src/groups/engine.ts).
  */
 export class KeyedQueue {
   readonly #tails = new Map<string, Promise<void>>();

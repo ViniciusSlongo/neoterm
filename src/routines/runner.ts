@@ -177,10 +177,11 @@ export class RoutineRunner {
       await finish("skipped");
       return undefined;
     }
+    let status: "done" | "skipped" = "done";
     try {
       const conversation = await conversationById(db, followup.conversationId);
       if (!conversation) {
-        await finish("skipped");
+        status = "skipped";
         return undefined;
       }
       await db.insert(messages).values({
@@ -196,13 +197,16 @@ export class RoutineRunner {
         return group ? await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction) : undefined;
       }
       bus.changed("messages", { kind: "agent", slug: agentRow.slug });
-      return await wakeInChat(this.#core, {
+      const outcome = await wakeInChat(this.#core, {
         slug: agentRow.slug,
         conversationId: conversation.id,
         prompt: `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`,
       });
+      // Pausado ou excluído enquanto esperava a vez: o retorno não rodou.
+      if (!outcome) status = "skipped";
+      return outcome;
     } finally {
-      await finish("done");
+      await finish(status);
       bus.changed("routines");
     }
   }

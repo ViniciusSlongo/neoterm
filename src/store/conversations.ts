@@ -87,14 +87,7 @@ export function memberSession(db: Database, groupId: string, agentId: string, cu
  * prontos para abrir o próximo turno. Ditos na conversa, e não só no prompt de sistema, porque o
  * agente confia mais no que leu na conversa do que numa instrução que mudou.
  */
-export async function withNotices(
-  db: Database,
-  conversationId: string,
-  agentId: string,
-  prompt: string,
-  /** Uma mensagem que o próprio prompt já leva (a nota de uma entrega): não vira aviso. */
-  carried?: string,
-): Promise<string> {
+export async function withNotices(db: Database, conversationId: string, agentId: string, prompt: string): Promise<string> {
   const [lastReply] = await db
     .select({ at: messages.createdAt })
     .from(messages)
@@ -113,9 +106,7 @@ export async function withNotices(
         ),
       )
       .orderBy(asc(messages.createdAt))
-    // Um retorno vai no prompt do próprio turno; uma entrega também, a não ser que tenha chegado
-    // sem turno (ele estava pausado): aí ela é um aviso como os outros.
-  ).filter((message) => message.meta.notice !== "followup" && message.id !== carried);
+  ).filter((message) => message.meta.notice !== "followup");
   if (notices.length === 0) return prompt;
   return `[Avisos do neoterm desde a sua última resposta]\n${notices.map((notice) => `- ${notice.text}`).join("\n")}\n\n${prompt}`;
 }

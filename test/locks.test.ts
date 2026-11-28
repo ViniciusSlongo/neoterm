@@ -5,6 +5,8 @@ import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeo
 const { scheduleFollowup } = await import("../src/routines/followups.ts");
 const { getGroup } = await import("../src/groups/store.ts");
 const { findAgentRow, mainConversation } = await import("../src/store/conversations.ts");
+const { followups } = await import("../src/db/schema.ts");
+const { eq } = await import("drizzle-orm");
 
 let t: TestNeoterm;
 before(async () => {
@@ -54,6 +56,8 @@ describe("retorno agendado num grupo", () => {
     assert.equal((await t.api("/agents/rita/pause", { body: {} })).status, 200);
     await busy;
     assert.equal(await fired, undefined);
+    const [row] = await t.db.select().from(followups).where(eq(followups.id, followup.id));
+    assert.equal(row?.status, "skipped");
     assert.ok(!fakeCalls().some((call) => call.agent === "rita" && call.prompt.includes("voltar depois")));
     await t.api("/agents/rita/resume", { body: {} });
     setScript({});
@@ -80,9 +84,9 @@ describe("um turno de grupo não segura uma vez esperando a outra", () => {
   });
 
   it("chamado duas vezes antes de falar, responde uma vez, mesmo com outro passando na frente", async () => {
-    // A pessoa chama a cora e o beto; a cora chama o beto de novo; o beto chama a rita, que entra no
-    // grupo antes da segunda chamada do beto. O beto já leu as duas chamadas no primeiro turno.
-    setScript({ cora: "@beto confere", beto: ["@rita contigo", "beto de novo"], rita: "feito" });
+    // A pessoa chama a cora e o beto; a cora chama a rita e o beto de novo. O beto fala antes da rita
+    // e já lê as duas chamadas; a segunda chamada dele espera a vez depois da rita e não responde.
+    setScript({ cora: "@rita e @beto, confiram", beto: ["beto conferiu", "beto de novo"], rita: "feito" });
     const before = (await groupMessages()).length;
     await t.api("/groups/obra/messages", { body: { text: "@cora e @beto, vejam a fundação" } });
     await waitFor(async () => (await groupMessages()).some((message) => message.text === "feito"));
@@ -109,6 +113,30 @@ describe("um turno de grupo não segura uma vez esperando a outra", () => {
     const tail = (await groupMessages()).slice(-2).map((message) => message.text);
     assert.deepEqual(tail, ["beto falou no grupo", "cora no grupo"]);
     await settle();
+    setScript({});
+  });
+
+  it("quem pega outro trabalho enquanto espera a vez do grupo larga a vez, e os outros falam", async () => {
+    // A rita segura o grupo; o beto e a cora esperam a vez. Nesse meio-tempo, o beto começa uma
+    // conversa direta: quando a vez do grupo chega a ele, ele está ocupado, larga a vez, e a cora
+    // fala sem esperar a conversa direta dele acabar.
+    setScript({ rita: "!dormir 1500\nrita olhou", beto: ["!dormir 3500\nbeto na direta", "beto no grupo"], cora: "cora no grupo" });
+    const before = (await groupMessages()).length;
+    await t.api("/groups/obra/messages", { body: { text: "@rita, @beto e @cora, vejam as janelas" } });
+    await waitFor(() => t.neoterm.core.engine.running.includes("rita"));
+    const direct = t.neoterm.chat("beto", "uma tarefa longa");
+    await waitFor(() => t.neoterm.core.engine.running.includes("beto"));
+    const cora = await waitFor(async () => (await groupMessages()).find((message) => message.text === "cora no grupo"), 6000);
+    assert.ok(t.neoterm.core.engine.running.includes("beto"), "o beto ainda estava na conversa direta");
+    await direct;
+    const betoDirect = (await directMessages("beto")).find((message) => message.text === "beto na direta");
+    assert.ok(betoDirect && cora.createdAt < betoDirect.createdAt);
+    await waitFor(async () => (await groupMessages()).at(-1)?.text === "beto no grupo");
+    await settle();
+    assert.deepEqual(
+      (await groupMessages()).slice(before).map((message) => (message.author === "person" ? "você" : message.agent)),
+      ["você", "rita", "cora", "beto"],
+    );
     setScript({});
   });
 

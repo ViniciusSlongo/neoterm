@@ -4,7 +4,8 @@ import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeo
 
 const { messages, routines } = await import("../src/db/schema.ts");
 const { eq } = await import("drizzle-orm");
-const { raiseAttention } = await import("../src/attention.ts");
+const { raiseAttention, resolveGroupAttention } = await import("../src/attention.ts");
+const { ASK_WAIT_MS } = await import("../src/agents/ask.ts");
 const { getGroup } = await import("../src/groups/store.ts");
 const { scheduleFollowup } = await import("../src/routines/followups.ts");
 const { findAgentRow } = await import("../src/store/conversations.ts");
@@ -81,6 +82,19 @@ describe("um agente consulta outro (ask_agent)", () => {
     assert.match(refused.text, /duda está ocupado agora/);
     assert.ok(Date.now() - started < 1500, "recusou sem esperar o turno do outro");
     await busy;
+    setScript({});
+  });
+
+  it("a espera fica abaixo do corte de 60 s do Claude Code de quem chama, com folga", () => {
+    assert.ok(ASK_WAIT_MS <= 50_000, `ASK_WAIT_MS = ${ASK_WAIT_MS}`);
+  });
+
+  it("se o consultado falha dentro da espera, a chamada diz que não deu, e nada é entregue depois", async () => {
+    setScript({ bia: "!falhar quebrou na hora" });
+    const outcome = await t.neoterm.chat("ana", ask("bia", "funciona?"));
+    assert.match(outcome.text, /\[ask_agent\] Sem resposta: bia não conseguiu responder: .*quebrou na hora/);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.ok(!(await messagesOf("ana")).some((message) => message.meta.delivery?.from === "bia"));
     setScript({});
   });
 
@@ -240,6 +254,59 @@ describe("um agente consulta outro (ask_agent)", () => {
     await t.api("/groups/consulta/messages", { body: { text: "@ana e aí?" } });
     await waitFor(async () => (await groupMessagesOf("consulta")).at(-1)?.text === "agora vi");
     assert.match(lastCall("ana").prompt, /ana perguntou a caio: e o outro\?\n\ncaio respondeu:\n\nolhei o outro/);
+    setScript({});
+  });
+
+  it("num grupo, a continuação de uma rotina que só avisa também só avisa", async () => {
+    const created = await t.api<{ routine: { id: string } }>("/routines", {
+      body: { agent: "ana", group: "consulta", title: "aviso no grupo", instruction: "pergunte ao caio", cron: "0 9 * * *", mode: "notify" },
+    });
+    assert.equal(created.status, 201);
+    const [routine] = await t.db.select().from(routines).where(eq(routines.id, created.body.routine.id));
+    setScript({ ana: [ask("caio", "e no grupo?"), "avisado no grupo"], caio: "!dormir 3500\ntudo certo no grupo" });
+    const start = fakeCalls().length;
+    await t.neoterm.routines.fire(routine!);
+    const wake = await waitFor(() => fakeCalls().slice(start).find((call) => call.agent === "ana" && call.prompt.includes("[Resposta de caio à sua consulta pelo ask_agent]")), 10_000);
+    assert.match(wake.system, /Esta execução só avisa: leia, verifique e informe, sem mudar nada\./);
+    await waitFor(async () => (await groupMessagesOf("consulta")).at(-1)?.text === "avisado no grupo");
+    setScript({});
+  });
+
+  it("num grupo, quem perguntou excluído e criado de novo com o mesmo nome não recebe a resposta", async () => {
+    await makeAgent("lia", {});
+    await t.api("/groups", { body: { slug: "recria", folder: makeFolder("grupo-recria"), members: ["lia", "duda"] } });
+    setScript({ lia: ask("caio", "e a lia antiga?"), caio: "!dormir 4000\nresposta para a lia antiga" });
+    await t.api("/groups/recria/messages", { body: { text: "@lia pergunta ao caio" } });
+    await waitFor(async () => (await groupMessagesOf("recria")).at(-1)?.text.includes("Resposta a caminho"), 8000);
+    // A resposta já está no grupo; o turno acaba logo depois (excluir no meio dele é recusado).
+    await waitFor(() => !t.neoterm.core.engine.running.includes("lia"));
+    assert.equal((await t.api("/agents/lia", { method: "DELETE", body: { confirm: true } })).status, 200);
+    await makeAgent("lia", {});
+    assert.equal((await t.api("/groups/recria/members", { body: { agent: "lia" } })).status, 200);
+    const start = fakeCalls().length;
+    await waitFor(async () => (await messagesOf("caio")).some((message) => message.text === "resposta para a lia antiga"), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.ok(!fakeCalls().slice(start).some((call) => call.agent === "lia"), "a lia nova não é acordada");
+    assert.ok(!(await groupMessagesOf("recria")).some((message) => message.meta.delivery), "e a nota não entra");
+    setScript({});
+  });
+
+  it("num grupo que para no freio enquanto a entrega espera a vez, a nota fica e ninguém é acordado", async () => {
+    const group = await getGroup(t.db, "consulta");
+    setScript({ ana: [ask("caio", "e o freio?"), "!dormir 3500\nana na direta"], caio: "!dormir 4500\nolhei o freio" });
+    const start = fakeCalls().length;
+    await t.api("/groups/consulta/messages", { body: { text: "@ana pergunta ao caio do freio" } });
+    await waitFor(async () => (await groupMessagesOf("consulta")).at(-1)?.text.includes("Resposta a caminho"), 8000);
+    // A ana vai para a conversa direta; a resposta do caio chega e espera a ana ficar livre.
+    const direct = t.neoterm.chat("ana", "trabalha na direta");
+    await waitFor(async () => (await messagesOf("caio")).some((message) => message.text === "olhei o freio"), 8000);
+    assert.ok(t.neoterm.core.engine.running.includes("ana"), "a ana ainda estava na conversa direta");
+    await raiseAttention(t.db, t.neoterm.core.bus, { kind: "group_stopped", groupId: group.id, text: "#consulta parou" });
+    await direct;
+    await waitFor(async () => (await groupMessagesOf("consulta")).some((message) => message.meta.delivery && message.text.includes("olhei o freio")), 8000);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok(!fakeCalls().slice(start).some((call) => call.agent === "ana" && call.prompt.includes("[Resposta de caio à sua consulta")), "ninguém é acordado no grupo parado");
+    await resolveGroupAttention(t.db, t.neoterm.core.bus, group.id);
     setScript({});
   });
 

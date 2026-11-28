@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { listAgents, loadAgent } from "../agents/identity.ts";
-import { raiseAttention, resolveGroupAttention } from "../attention.ts";
+import { groupStopped, raiseAttention, resolveGroupAttention } from "../attention.ts";
 import { agentKey, type Core, groupKey } from "../core.ts";
 import { readSettings } from "../config.ts";
 import { errorMessage } from "../db/client.ts";
@@ -49,8 +49,12 @@ type Hop = {
   routine?: Routine;
   /** Num turno que o próprio agente pediu (um retorno, uma entrega): o que dizer a ele. */
   call?: string;
-  /** Na hora em que o turno começa, antes de tudo (a entrega põe o texto na conversa aqui). */
-  onStart?: () => Promise<void>;
+  /**
+   * Uma entrega (src/agents/deliver.ts): só para quem perguntou (a linha dele, e não outro agente
+   * criado depois com o mesmo nome). A nota entra na conversa quando o turno começa; num grupo
+   * parado no freio, fica só a nota, e ninguém é acordado até a pessoa escrever.
+   */
+  delivery?: { agentId: string; note: () => Promise<void> };
   /** Continua um turno que só lia e avisava: este também só avisa. */
   readOnly?: boolean;
 };
@@ -119,13 +123,13 @@ export class GroupEngine {
     group: GroupDetail,
     agentSlug: string,
     call: string,
-    options: { onStart?: () => Promise<void>; readOnly?: boolean } = {},
+    options: { delivery?: { agentId: string; note: () => Promise<void> }; readOnly?: boolean } = {},
   ): Promise<TurnOutcome | undefined> {
     return this.#schedule(group.id, agentSlug, {
       origin: "followup",
       hops: 0,
       call,
-      ...(options.onStart ? { onStart: options.onStart } : {}),
+      ...(options.delivery ? { delivery: options.delivery } : {}),
       ...(options.readOnly ? { readOnly: true } : {}),
     });
   }
@@ -161,7 +165,13 @@ export class GroupEngine {
     const member = group.members.find((candidate) => candidate.agent.slug === slug);
     if (!member) return undefined;
     const scope = this.#scope(group);
-    await hop.onStart?.();
+    if (hop.delivery) {
+      // Com a vez do grupo na mão: quem perguntou pode ter sido excluído (e outro criado com o mesmo
+      // nome), e o grupo pode ter parado no freio enquanto a entrega esperava.
+      if (member.agent.id !== hop.delivery.agentId) return undefined;
+      await hop.delivery.note();
+      if (await groupStopped(db, group.id)) return undefined;
+    }
 
     if (member.agent.pausedAt && (hop.calledBy || hop.origin !== "person")) {
       await this.#notice(group, `${slug} está pausado e não respondeu.`, { notice: "agent_paused" });

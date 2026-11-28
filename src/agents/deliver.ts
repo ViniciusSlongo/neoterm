@@ -1,4 +1,3 @@
-import { groupStopped } from "../attention.ts";
 import { agentKey, type Core } from "../core.ts";
 import { messages } from "../db/schema.ts";
 import type { Scope } from "../events.ts";
@@ -18,14 +17,17 @@ import { loadAgent } from "./identity.ts";
  * Na conversa fica uma nota em terceira pessoa, para quem lê (a pessoa e, no grupo, os colegas). O
  * turno que acorda quem recebe fala com ele, em segunda pessoa.
  *
- * Sem turno: quem recebe está pausado (pausar segura o que o agente faz sozinho), ou o grupo parou
- * no freio das falas seguidas e espera a pessoa. A nota fica na conversa, e ele a lê no próximo
- * turno. Quem recebe foi excluído (ou saiu do grupo): a entrega é descartada.
+ * Tudo é conferido na hora de rodar, com a vez na mão, porque a espera pode ser longa. Sem turno:
+ * quem recebe está pausado (pausar segura o que o agente faz sozinho), ou o grupo parou no freio das
+ * falas seguidas e espera a pessoa. A nota fica na conversa, e ele a lê no próximo turno. Quem recebe
+ * foi excluído (mesmo que outro agente tenha sido criado depois com o mesmo nome) ou saiu do grupo: a
+ * entrega é descartada.
  */
 
 export type Delivery = {
-  /** Quem recebe, e a conversa em que ele estava. */
+  /** Quem recebe: o nome, a linha (o nome pode passar a outro agente) e a conversa em que ele estava. */
   slug: string;
+  agentId: string;
   conversationId: string;
   /** Quem manda (para a conversa mostrar de quem é). */
   from: string;
@@ -41,32 +43,24 @@ export async function deliver(core: Core, groups: GroupEngine, delivery: Deliver
   const { db, bus } = core;
   const conversation = await conversationById(db, delivery.conversationId);
   if (!conversation || conversation.archivedAt) return undefined;
-  const writeNote = async (agentId: string | null, scope: Scope): Promise<string | undefined> => {
-    const [row] = await db
-      .insert(messages)
-      .values({
-        conversationId: conversation.id,
-        author: "system",
-        agentId,
-        text: delivery.note.text,
-        meta: { notice: "delivery", delivery: { from: delivery.from, title: delivery.note.title } },
-      })
-      .returning({ id: messages.id });
+  const writeNote = async (agentId: string | null, scope: Scope): Promise<void> => {
+    await db.insert(messages).values({
+      conversationId: conversation.id,
+      author: "system",
+      agentId,
+      text: delivery.note.text,
+      meta: { notice: "delivery", delivery: { from: delivery.from, title: delivery.note.title } },
+    });
     bus.changed("messages", scope);
-    return row?.id;
   };
 
   if (conversation.groupId) {
     const group = await getGroupById(db, conversation.groupId);
-    if (!group || !group.members.some((member) => member.agent.slug === delivery.slug)) return undefined;
+    if (!group) return undefined;
     // A nota é do grupo, sem dono: entra no que todos leem, inclusive quem perguntou.
     const scope: Scope = { kind: "group", slug: group.slug };
-    if (await groupStopped(db, group.id)) {
-      await writeNote(null, scope);
-      return undefined;
-    }
     return groups.wake(group, delivery.slug, `[${delivery.call.title}]\nEstá nas mensagens novas acima. Continue o que dependia disso e responda no grupo.`, {
-      onStart: async () => void (await writeNote(null, scope)),
+      delivery: { agentId: delivery.agentId, note: () => writeNote(null, scope) },
       ...(delivery.readOnly ? { readOnly: true } : {}),
     });
   }
@@ -84,6 +78,7 @@ export async function deliver(core: Core, groups: GroupEngine, delivery: Deliver
  * Acorda um agente na conversa direta dele, logo que ele estiver livre: um retorno agendado, uma
  * entrega. Confere tudo com a vez na mão, porque a espera pode ser longa: ele pode ter sido pausado
  * ou excluído (e outro criado com o mesmo nome), e o turno anterior pode ter trocado a sessão.
+ * Devolve undefined quando não rodou.
  */
 export async function wakeInChat(
   core: Core,
@@ -91,8 +86,8 @@ export async function wakeInChat(
     slug: string;
     conversationId: string;
     prompt: string;
-    /** No começo do turno: grava o que o prompt leva e devolve o id da mensagem, que os avisos pulam. */
-    onStart?: (agentRow: AgentRow) => Promise<string | undefined>;
+    /** No começo do turno, depois de juntar os avisos: grava o que o prompt já leva (a nota de uma entrega). */
+    onStart?: (agentRow: AgentRow) => Promise<void>;
     readOnly?: boolean;
   },
 ): Promise<TurnOutcome | undefined> {
@@ -101,7 +96,10 @@ export async function wakeInChat(
     const agentRow = await findAgentRow(db, input.slug);
     const conversation = await conversationById(db, input.conversationId);
     if (!agentRow || agentRow.deletedAt || !conversation || conversation.archivedAt || conversation.agentId !== agentRow.id) return undefined;
-    const carried = await input.onStart?.(agentRow);
+    // Os avisos antes da nota: ela vai no prompt e não se repete entre eles. Sem turno (pausado), ela
+    // fica na conversa e entra nos avisos do próximo turno.
+    const prompt = await withNotices(db, conversation.id, agentRow.id, input.prompt);
+    await input.onStart?.(agentRow);
     if (agentRow.pausedAt) return undefined;
     const agent = await loadAgent(input.slug);
     return engine.execute({
@@ -112,7 +110,7 @@ export async function wakeInChat(
       trigger: "followup",
       mode: "unattended",
       ...(input.readOnly ? { readOnly: true } : {}),
-      prompt: await withNotices(db, conversation.id, agentRow.id, input.prompt, carried),
+      prompt,
       cwd: agent.workspace,
       session: conversationSession(db, conversation),
     });

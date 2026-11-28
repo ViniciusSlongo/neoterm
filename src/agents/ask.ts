@@ -123,6 +123,7 @@ export async function askAgent(
     return options
       .deliver({
         slug: caller.slug,
+        agentId: caller.agentId,
         conversationId: caller.conversationId,
         from: agent.slug,
         note: {
