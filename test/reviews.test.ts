@@ -9,7 +9,7 @@ const { readSettings, writeSettings } = await import("../src/config.ts");
 const { reviewRounds, reviews } = await import("../src/db/schema.ts");
 const { neotermTools } = await import("../src/mcp/tools.ts");
 const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
-const { REVIEWS_AT_ONCE } = await import("../src/review/reviews.ts");
+const { queueText, REVIEWS_AT_ONCE } = await import("../src/review/reviews.ts");
 const { and, eq } = await import("drizzle-orm");
 
 /*
@@ -216,6 +216,7 @@ describe("pedir revisão", () => {
     assert.equal(await requestReview("ana", { ...args, expectation: 99 }), "Não deu: não existe expectativa 99.");
     assert.equal(await requestReview("bia", args), `Não deu: a expectativa ${expectation} é de ana; quem pede a revisão é quem a registrou.`);
     assert.equal(await requestReview("ana", { ...args, commit: "naoexiste" }), `Não deu: o commit naoexiste não existe no repositório de ${project.folder}.`);
+    assert.equal(await requestReview("ana", { ...args, base: "basequenaoexiste" }), `Não deu: a base basequenaoexiste não existe no repositório de ${project.folder}.`);
     assert.equal(await requestReview("ana", { ...args, folder: "/outra/pasta" }), `Não deu: a expectativa ${expectation} é da pasta ${project.folder}; a revisão roda nela.`);
     const current = await t.neoterm.core.db.select().from(reviewRounds);
     // Rodada em andamento: o revisor demora. Os dois pedidos no mesmo roteiro, para o do revisor não mudar no meio.
@@ -299,8 +300,11 @@ describe("as revisões em paralelo, com teto", () => {
     const before = reviewerCalls().length;
     const responses: string[] = [];
     for (const pedido of pedidos) responses.push((await t.neoterm.chat(pedido.agent, "pede a revisão")).text.replace("[request_review] ", ""));
-    assert.match(responses[2]!, /Há 1 revisão na frente; a sua começa quando ela terminar\.$/);
-    assert.match(responses[3]!, /Há 2 revisões na frente; a sua começa quando 2 delas terminarem\.$/);
+    // O terceiro: as duas que rodam estão na frente, e basta uma terminar. O quarto: três na frente, duas terminando.
+    assert.match(responses[0]!, /Não peça de novo\.$/);
+    assert.match(responses[1]!, /Não peça de novo\.$/);
+    assert.match(responses[2]!, /Há 2 revisões na frente; a sua começa quando uma delas terminar\.$/);
+    assert.match(responses[3]!, /Há 3 revisões na frente; a sua começa quando 2 delas terminarem\.$/);
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(reviewerCalls().length - before, REVIEWS_AT_ONCE, "só duas rodando");
     await waitFor(async () => reviewerCalls().length - before === 4, 20_000);
@@ -473,6 +477,15 @@ describe("nada se perde", () => {
     assert.equal((await roundOf(reviewOne!.number, 1))?.status, "done");
   });
 
+});
+
+describe("o texto da fila", () => {
+  it("diz quantas estão na frente e quantas precisam terminar", () => {
+    assert.equal(queueText(0), "");
+    assert.equal(queueText(REVIEWS_AT_ONCE - 1), "", "com uma vaga livre, começa agora");
+    assert.equal(queueText(REVIEWS_AT_ONCE), ` Há ${REVIEWS_AT_ONCE} revisões na frente; a sua começa quando uma delas terminar.`);
+    assert.equal(queueText(REVIEWS_AT_ONCE + 2), ` Há ${REVIEWS_AT_ONCE + 2} revisões na frente; a sua começa quando 3 delas terminarem.`);
+  });
 });
 
 describe("a ferramenta e a migration", () => {

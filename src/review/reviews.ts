@@ -176,9 +176,8 @@ export class Reviews {
       throw error;
     }
     if (!created) throw new Error("não consegui pedir a revisão");
-    const ahead = await this.#ahead(created);
+    const later = queueText(await this.#ahead(created));
     this.#kick();
-    const later = ahead === 1 ? " Há 1 revisão na frente; a sua começa quando ela terminar." : ahead > 1 ? ` Há ${ahead} revisões na frente; a sua começa quando ${ahead} delas terminarem.` : "";
     return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}`;
   }
 
@@ -211,7 +210,7 @@ export class Reviews {
     for (const abort of this.#aborts) abort.abort();
   }
 
-  /** Quantas rodadas estão na frente desta (rodando, ou na fila desde antes). */
+  /** Quantas rodadas estão na frente desta: as que rodam e as que estão na fila desde antes. */
   async #ahead(round: ReviewRound): Promise<number> {
     const [row] = await this.#core.db
       .select({ value: count() })
@@ -222,8 +221,7 @@ export class Reviews {
           and(eq(reviewRounds.status, "queued"), sql`${reviewRounds.createdAt} < ${round.createdAt.getTime()}`),
         ),
       );
-    const before = row?.value ?? 0;
-    return Math.max(0, before - (REVIEWS_AT_ONCE - 1));
+    return row?.value ?? 0;
   }
 
   #kick(): void {
@@ -495,6 +493,18 @@ export class Reviews {
     lines.push("", `Termine com o bloco json hw-veredito, com "rodada": ${round.round}, "commit": "${round.commit}" e o resultado de cada item da expectativa (${version.items.map((item) => item.id).join(", ")}).`);
     return lines.join("\n");
   }
+}
+
+/**
+ * O que a resposta do pedido diz da fila: quantas estão na frente, e quantas delas precisam terminar
+ * para a sua começar (as vagas livres a deixam começar antes). Vazio se ela começa agora.
+ */
+export function queueText(ahead: number): string {
+  const toFinish = ahead - (REVIEWS_AT_ONCE - 1);
+  if (toFinish <= 0) return "";
+  const front = ahead === 1 ? "Há 1 revisão na frente" : `Há ${ahead} revisões na frente`;
+  const when = ahead === 1 ? "quando ela terminar" : toFinish === 1 ? "quando uma delas terminar" : `quando ${toFinish} delas terminarem`;
+  return ` ${front}; a sua começa ${when}.`;
 }
 
 /** O pedido já está na sessão (um restart, ou o limite do plano, cortou a rodada): só continuar. */
