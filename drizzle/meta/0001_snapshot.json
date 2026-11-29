@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "07430ca2-9b01-4195-b347-23d1e39c4554",
+  "id": "9d45daac-9532-4bdb-a5a7-0f2812b95c2e",
   "prevId": "c893dac3-402c-425f-b5e5-24c13b93c944",
   "tables": {
     "agents": {
@@ -356,6 +356,7 @@
           "columns": [
             "from_agent_id",
             "to_agent_id",
+            "conversation_id",
             "question_hash"
           ],
           "isUnique": true,

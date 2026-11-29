@@ -61,16 +61,23 @@ export async function enqueueConsult(
   return row;
 }
 
-/** A mesma pergunta de quem perguntou ao mesmo agente, se ainda espera. */
-export async function pendingTwin(db: Database, fromAgentId: string, toAgentId: string, question: string): Promise<Consult | undefined> {
+/**
+ * A mesma pergunta, de quem perguntou ao mesmo agente e da mesma conversa, se ainda espera. Feita de
+ * outra conversa (a direta e um grupo), é outra consulta: a resposta vai para onde foi perguntada.
+ */
+export async function pendingTwin(
+  db: Database,
+  input: { fromAgentId: string; toAgentId: string; conversationId: string; question: string },
+): Promise<Consult | undefined> {
   const [row] = await db
     .select()
     .from(consults)
     .where(
       and(
-        eq(consults.fromAgentId, fromAgentId),
-        eq(consults.toAgentId, toAgentId),
-        eq(consults.questionHash, questionHash(question)),
+        eq(consults.fromAgentId, input.fromAgentId),
+        eq(consults.toAgentId, input.toAgentId),
+        eq(consults.conversationId, input.conversationId),
+        eq(consults.questionHash, questionHash(input.question)),
         inArray(consults.status, PENDING),
       ),
     )
@@ -142,7 +149,6 @@ export async function finishConsult(
   id: string,
   result: { status: "answered" | "failed" | "cancelled"; answer?: string; error?: string; runId?: string },
   now: Date,
-  from: ConsultStatus[] = ["running"],
 ): Promise<Consult | undefined> {
   const [row] = await db
     .update(consults)
@@ -155,7 +161,7 @@ export async function finishConsult(
       // Cancelada não tem o que entregar: quem perguntou saiu de cena.
       delivery: result.status === "cancelled" ? "done" : sql`case when ${consults.awaiting} then 'done' else 'owed' end`,
     })
-    .where(and(eq(consults.id, id), inArray(consults.status, from)))
+    .where(and(eq(consults.id, id), eq(consults.status, "running")))
     .returning();
   return row;
 }

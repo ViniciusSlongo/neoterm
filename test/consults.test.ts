@@ -100,6 +100,26 @@ describe("a fila das consultas", () => {
     setScript({});
   });
 
+  it("a mesma pergunta feita da conversa direta e de um grupo é respondida nas duas", async () => {
+    await t.api("/groups", { body: { slug: "dupla", folder: makeFolder("grupo-dupla"), members: ["ana", "bia"] } });
+    setScript({
+      caio: ["!dormir 1500\nocupado", "status na direta", "status no grupo"],
+      ana: [ask("caio", "qual o status?"), ask("caio", "qual o status?"), "ana viu na direta", "ana viu no grupo"],
+    });
+    const { done: busy } = await keepBusy("caio");
+    assert.match((await t.neoterm.chat("ana", "pergunta ao caio")).text, /Na fila: caio está ocupado agora/);
+    await t.api("/groups/dupla/messages", { body: { text: "@ana pergunta ao caio" } });
+    const groupMessages = async () => (await t.api<{ messages: Message[] }>("/groups/dupla/messages")).body.messages;
+    await waitFor(async () => (await groupMessages()).some((message) => /Na fila: caio já tem perguntas na fila|Na fila: caio está ocupado agora/.test(message.text)));
+    await busy;
+    await waitFor(async () => (await groupMessages()).at(-1)?.text === "ana viu no grupo");
+    await waitFor(async () => (await messagesOf("ana")).some((message) => message.text === "ana viu na direta"));
+    assert.equal((await t.db.select().from(consults).where(eq(consults.question, "qual o status?"))).length, 2);
+    assert.match((await messagesOf("ana")).find((message) => message.meta.delivery?.from === "caio" && message.text.includes("qual o status?"))!.text, /caio respondeu:\n\nstatus na direta$/);
+    assert.match((await groupMessages()).find((message) => message.text.startsWith("ana perguntou a caio: qual o status?"))!.text, /caio respondeu:\n\nstatus no grupo$/);
+    setScript({});
+  });
+
   it(`quem tem ${CONSULT_MAX_PENDING} perguntas esperando resposta não põe mais uma na fila`, async () => {
     const ana = await ensureAgentRow(t.db, "ana");
     const duda = await ensureAgentRow(t.db, "duda");

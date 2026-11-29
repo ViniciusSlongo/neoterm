@@ -28,4 +28,4 @@ CREATE TABLE `consults` (
 CREATE INDEX `consults_target_idx` ON `consults` (`to_agent_id`,`status`,`created_at`);--> statement-breakpoint
 CREATE INDEX `consults_asker_idx` ON `consults` (`from_agent_id`,`status`);--> statement-breakpoint
 CREATE INDEX `consults_delivery_idx` ON `consults` (`delivery`);--> statement-breakpoint
-CREATE UNIQUE INDEX `consults_pending_unique` ON `consults` (`from_agent_id`,`to_agent_id`,`question_hash`) WHERE status in ('queued', 'running');
+CREATE UNIQUE INDEX `consults_pending_unique` ON `consults` (`from_agent_id`,`to_agent_id`,`conversation_id`,`question_hash`) WHERE status in ('queued', 'running');

@@ -29,11 +29,11 @@ export type TickResult = { fired: string[]; skipped: string[]; followups: string
 export class Scheduler {
   readonly #core: Core;
   readonly #runner: RoutineRunner;
-  readonly #consults: Consults | undefined;
+  readonly #consults: Consults;
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
 
-  constructor(core: Core, runner: RoutineRunner, consults?: Consults) {
+  constructor(core: Core, runner: RoutineRunner, consults: Consults) {
     this.#core = core;
     this.#runner = runner;
     this.#consults = consults;
@@ -108,7 +108,7 @@ export class Scheduler {
         });
       }
       if (result.fired.length + result.skipped.length + result.followups.length > 0) bus.changed("routines");
-      await this.#consults?.sweep();
+      await this.#consults.sweep();
     } finally {
       this.#ticking = false;
     }

@@ -135,7 +135,7 @@ export class Consults {
     });
     if (!consult) {
       // A mesma pergunta já espera: o índice das pendentes não a deixa entrar duas vezes.
-      const twin = await pendingTwin(db, caller.agentId, target.id, question);
+      const twin = await pendingTwin(db, { fromAgentId: caller.agentId, toAgentId: target.id, conversationId: caller.conversationId, question });
       return twin ? twinResult(twin) : { status: "failed", reason: `não consegui pôr a pergunta na fila de ${slug}; tente de novo` };
     }
     if (busy) {
@@ -155,7 +155,7 @@ export class Consults {
     }
     const now = this.#core.now();
     const row = await consultById(db, consult.id);
-    if (!row || row.status === "running") return { status: "pending", reason: `${slug} ainda está trabalhando nisso; ${LATER}` };
+    if (!row) return { status: "failed", reason: `a consulta a ${slug} sumiu` };
     switch (row.status) {
       case "answered":
         return { status: "answered", text: row.answer ?? "" };

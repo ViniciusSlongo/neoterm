@@ -266,7 +266,7 @@ export const consults = sqliteTable(
     /** Quem perguntou estava num turno que só avisa: o turno que o acorda também só avisa. */
     readOnly: flag("read_only").notNull().default(false),
     question: text("question").notNull(),
-    /** A pergunta sem espaços nas pontas, em sha256: a mesma pergunta não entra duas vezes. */
+    /** A pergunta sem espaços nas pontas, em sha256: a mesma pergunta, da mesma conversa, não entra duas vezes. */
     questionHash: text("question_hash").notNull(),
     status: text("status").$type<ConsultStatus>().notNull().default("queued"),
     /** A chamada de quem perguntou ainda espera a resposta (só quem achou o consultado livre). */
@@ -288,7 +288,7 @@ export const consults = sqliteTable(
     index("consults_asker_idx").on(table.fromAgentId, table.status),
     index("consults_delivery_idx").on(table.delivery),
     uniqueIndex("consults_pending_unique")
-      .on(table.fromAgentId, table.toAgentId, table.questionHash)
+      .on(table.fromAgentId, table.toAgentId, table.conversationId, table.questionHash)
       .where(sql`status in ('queued', 'running')`),
   ],
 );
