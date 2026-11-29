@@ -411,6 +411,8 @@ export const reviewRounds = sqliteTable(
     output: text("output"),
     /** O bloco veio errado e o neoterm já pediu a correção (uma vez só). */
     correctionAsked: flag("correction_asked").notNull().default(false),
+    /** Os achados do veredito já foram para o registro (review_findings). Ao ligar, o que faltar entra, na ordem. */
+    findingsRecorded: flag("findings_recorded").notNull().default(false),
     verdict: text("verdict", { mode: "json" }).$type<Verdict>(),
     /** Do veredito, para as consultas das Partes 3 e 4. */
     verdictStatus: text("verdict_status").$type<"aprovado" | "mudancas">(),
@@ -433,6 +435,45 @@ export const reviewRounds = sqliteTable(
 );
 
 /** O que precisa da pessoa: um acesso pedido, uma rotina com problema, um grupo esperando. */
+/** Aberto: está no último veredito. Resolvido: o revisor o pôs em "anteriores" como resolvido. Não repetido: sumiu do veredito seguinte sem ser dado como resolvido. */
+export type FindingStatus = "open" | "resolved" | "dropped";
+
+/**
+ * Os achados das revisões, um registro por achado de cada revisão (Parte 4). A chave é o id que o
+ * revisor deu (A1, A2...): o mesmo achado mantém o id em todas as rodadas da revisão (skill
+ * hw:revisao). Os campos vêm do veredito mais recente em que ele apareceu. As horas são as das
+ * rodadas, não as de quando o registro foi escrito: registrar de novo dá o mesmo resultado.
+ */
+export const reviewFindings = sqliteTable(
+  "review_findings",
+  {
+    reviewNumber: integer("review_number")
+      .notNull()
+      .references(() => reviews.number, { onDelete: "cascade" }),
+    findingId: text("finding_id").notNull(),
+    level: text("level").$type<"bloqueia" | "sugestao">().notNull(),
+    angle: text("angle"),
+    rule: text("rule"),
+    location: text("location"),
+    text: text("text").notNull(),
+    evidence: text("evidence"),
+    suggestion: text("suggestion"),
+    status: text("status").$type<FindingStatus>().notNull().default("open"),
+    /** A rodada em que apareceu, e a última em que estava no veredito. */
+    firstRound: integer("first_round").notNull(),
+    lastRound: integer("last_round").notNull(),
+    /** A rodada que o deu como resolvido, ou em que ele sumiu. */
+    closedRound: integer("closed_round"),
+    /** Quando a rodada em que ele apareceu terminou: é por aqui que se consulta o período. */
+    foundAt: at("found_at").notNull(),
+    closedAt: at("closed_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.reviewNumber, table.findingId] }),
+    index("review_findings_found_idx").on(table.foundAt),
+  ],
+);
+
 export const attention = sqliteTable(
   "attention",
   {

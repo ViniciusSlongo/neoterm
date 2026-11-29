@@ -13,7 +13,10 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
+import { getGroupById } from "../groups/store.ts";
+import { conversationById } from "../store/conversations.ts";
 import { type Expectation, type ExpectationVersion, ExpectationRefused, getExpectation, getVersion } from "./expectations.ts";
+import { findingStatements, recordPending } from "./findings.ts";
 import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
 
 /*
@@ -187,6 +190,7 @@ export class Reviews {
       throw error;
     }
     if (!created) throw new Error("não consegui pedir a revisão");
+    this.#core.bus.changed("reviews");
     const later = queueText(await this.#ahead(created));
     this.#kick();
     const [previous] =
@@ -222,6 +226,8 @@ export class Reviews {
         .where(and(eq(reviewRounds.status, "running"), sql`${reviewRounds.attempts} >= ${REVIEW_ATTEMPTS}`)),
       db.update(reviewRounds).set({ status: "queued" }).where(eq(reviewRounds.status, "running")),
     ]);
+    // Os vereditos que terminaram sem ir para o registro dos achados entram antes de qualquer rodada nova.
+    await recordPending(db);
     for (const owed of await db.select().from(reviewRounds).where(eq(reviewRounds.delivery, "owed")).orderBy(asc(reviewRounds.createdAt))) {
       void this.#deliverRound(owed);
     }
@@ -283,6 +289,7 @@ export class Reviews {
         .where(and(eq(reviewRounds.reviewNumber, next.reviewNumber), eq(reviewRounds.round, next.round), eq(reviewRounds.status, "queued")))
         .returning();
       if (!claimed) continue;
+      this.#core.bus.changed("reviews");
       const key = `${claimed.reviewNumber}:${claimed.round}`;
       this.#active.add(key);
       void this.#run(claimed)
@@ -354,6 +361,7 @@ export class Reviews {
       .update(reviewRounds)
       .set({ status: "queued", notBefore: stop.until, attempts: sql`${reviewRounds.attempts} - 1` })
       .where(and(this.#key(round), eq(reviewRounds.status, "running")));
+    this.#core.bus.changed("reviews");
   }
 
   /** Um turno do revisor na sessão da revisão. */
@@ -426,22 +434,33 @@ export class Reviews {
     return { kind: "answer", text };
   }
 
-  /** Termina a rodada e, no mesmo UPDATE, deixa o veredito (ou a falha) devido a quem pediu. */
+  /**
+   * Termina a rodada e, no mesmo UPDATE, deixa o veredito (ou a falha) devido a quem pediu. No mesmo
+   * lote, os achados do veredito vão para o registro (src/review/findings.ts).
+   */
   async #finish(round: ReviewRound, result: { verdict: Verdict } | { error: string }): Promise<void> {
+    const { db, bus } = this.#core;
     const verdict = "verdict" in result ? result.verdict : null;
-    const [done] = await this.#core.db
-      .update(reviewRounds)
-      .set({
-        status: verdict ? "done" : "failed",
-        verdict,
-        verdictStatus: verdict?.status ?? null,
-        blockers: verdict ? verdict.achados.filter((finding) => finding.nivel === "bloqueia").length : null,
-        error: "error" in result ? result.error : null,
-        finishedAt: this.#core.now(),
-        delivery: "owed",
-      })
-      .where(and(this.#key(round), eq(reviewRounds.status, "running")))
-      .returning();
+    const finished = {
+      status: verdict ? ("done" as const) : ("failed" as const),
+      verdict,
+      verdictStatus: verdict?.status ?? null,
+      blockers: verdict ? verdict.achados.filter((finding) => finding.nivel === "bloqueia").length : null,
+      error: "error" in result ? result.error : null,
+      finishedAt: this.#core.now(),
+      delivery: "owed" as const,
+      findingsRecorded: true,
+    };
+    const [updated] = await db.batch([
+      db
+        .update(reviewRounds)
+        .set(finished)
+        .where(and(this.#key(round), eq(reviewRounds.status, "running")))
+        .returning(),
+      ...findingStatements(db, { ...round, ...finished }),
+    ]);
+    const done = (updated as ReviewRound[])[0];
+    if (done) bus.changed("reviews");
     // A entrega acorda o autor, e o turno dele pode ser longo: a vaga da revisão não espera por ele.
     if (done) void this.#deliverRound(done);
   }
@@ -477,7 +496,16 @@ export class Reviews {
       if (round.verdictStatus === "aprovado") {
         await resolveAttentionOf(db, bus, { kind: "review_decision", reviewNumber: review.number });
       } else if (streak.rounds >= ROUNDS_BEFORE_PERSON) {
-        await raiseAttention(db, bus, { kind: "review_decision", agentId: review.agentId, reviewNumber: review.number, text: decisionText(review, expectation, round, streak) });
+        // O veredito foi para a conversa em que a rodada foi pedida: num grupo, o item aponta para ele.
+        const conversation = await conversationById(db, round.conversationId);
+        const group = conversation?.groupId ? await getGroupById(db, conversation.groupId) : undefined;
+        await raiseAttention(db, bus, {
+          kind: "review_decision",
+          agentId: review.agentId,
+          ...(group ? { groupId: group.id } : {}),
+          reviewNumber: review.number,
+          text: decisionText(review, expectation, round, streak, group?.slug),
+        });
       }
     } catch (error) {
       // O item não segura a entrega do veredito.
@@ -643,18 +671,23 @@ export async function unapprovedStreak(db: Database, round: Pick<ReviewRound, "r
 }
 
 /** O texto do item da pessoa quando uma revisão chega à terceira rodada seguida sem aprovação. */
-function decisionText(review: Review, expectation: Expectation, round: ReviewRound, streak: Streak): string {
+function decisionText(review: Review, expectation: Expectation, round: ReviewRound, streak: Streak, group?: string): string {
   const failed = streak.failed ? ` (${streak.failed} sem veredito)` : "";
   const last = round.verdict ? `com mudanças${round.blockers ? ` (${round.blockers} ${round.blockers === 1 ? "bloqueia" : "bloqueiam"})` : ""}` : "sem veredito";
-  return `Revisão ${review.number} de ${review.agentSlug} (expectativa ${expectation.number}: ${expectation.title}): ${streak.rounds} rodadas seguidas sem aprovação${failed}; a ${round.round} terminou ${last}. A decisão é sua: o último veredito está na conversa de ${review.agentSlug}.`;
+  const where = group ? `no grupo #${group}` : `na conversa de ${review.agentSlug}`;
+  return `Revisão ${review.number} de ${review.agentSlug} (expectativa ${expectation.number}: ${expectation.title}): ${streak.rounds} rodadas seguidas sem aprovação${failed}; a ${round.round} terminou ${last}. A decisão é sua: o último veredito está ${where}.`;
 }
 
 /** Um commit aprovado: a rodada que o aprovou e de quê. */
 export type Approval = { review: number; round: number; expectation: number; title: string; agent: string; folder: string; approvedAt: Date | null };
 
-/** A aprovação mais recente de um commit (o SHA completo); undefined se nenhuma rodada o aprovou. */
+/**
+ * A aprovação de um commit (o SHA completo): vale o veredito mais recente sobre ele, em qualquer
+ * revisão. Aprovado e depois com mudanças não está aprovado. Uma rodada que falhou sem veredito, ou
+ * que ainda não terminou, não conta. undefined se o veredito mais recente não aprovou.
+ */
 export async function approvalOf(db: Database, commit: string): Promise<Approval | undefined> {
-  const [row] = await db
+  const [latest] = await db
     .select({
       review: reviewRounds.reviewNumber,
       round: reviewRounds.round,
@@ -663,14 +696,17 @@ export async function approvalOf(db: Database, commit: string): Promise<Approval
       agent: reviews.agentSlug,
       folder: reviews.folder,
       approvedAt: reviewRounds.finishedAt,
+      verdictStatus: reviewRounds.verdictStatus,
     })
     .from(reviewRounds)
     .innerJoin(reviews, eq(reviews.number, reviewRounds.reviewNumber))
     .innerJoin(expectations, eq(expectations.number, reviews.expectationNumber))
-    .where(and(eq(reviewRounds.commit, commit), eq(reviewRounds.verdictStatus, "aprovado")))
-    .orderBy(desc(reviewRounds.finishedAt))
+    .where(and(eq(reviewRounds.commit, commit), eq(reviewRounds.status, "done")))
+    .orderBy(desc(reviewRounds.finishedAt), desc(reviewRounds.reviewNumber), desc(reviewRounds.round))
     .limit(1);
-  return row;
+  if (latest?.verdictStatus !== "aprovado") return undefined;
+  const { verdictStatus: _, ...approval } = latest;
+  return approval;
 }
 
 /** As rodadas da revisão de uma expectativa, para quem lê a expectativa (get_expectation); vazio sem revisão. */

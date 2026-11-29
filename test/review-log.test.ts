@@ -1,0 +1,543 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, describe, it } from "node:test";
+import { render } from "ink-testing-library";
+import { createElement as h } from "react";
+import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+import { answer, call, EXPECTATION, projectRepo, skillsRepo, verdict } from "./review-helpers.ts";
+
+const { readSettings, writeSettings } = await import("../src/config.ts");
+const { attention, expectations, reviewFindings, reviewRounds, reviews } = await import("../src/db/schema.ts");
+const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
+const { getGroup } = await import("../src/groups/store.ts");
+const { readVerdict } = await import("../src/review/verdict.ts");
+const { App } = await import("../src/tui/app.ts");
+const { httpApi } = await import("../src/tui/api.ts");
+const { and, asc, eq, isNull } = await import("drizzle-orm");
+
+/*
+ * Parte 4 da ferramenta de revisão: o registro dos achados, a ferramenta list_findings, o log das
+ * revisões (HTTP e a tela da TUI) e as duas correções da revisão da Parte 3 (o aviso que aponta
+ * para o grupo; o veredito mais recente do commit fica em test/push-gate.test.ts).
+ */
+
+let t: TestNeoterm;
+let settings: Awaited<ReturnType<typeof readSettings>>;
+before(async () => {
+  t = await startNeoterm();
+  settings = await readSettings();
+  await writeSettings({ ...settings, skills: skillsRepo() });
+  for (const slug of ["lia", "teo"]) await makeAgent(slug, {});
+});
+after(async () => {
+  await writeSettings(settings);
+  await t.close();
+});
+
+type Message = { author: string; text: string };
+const messagesOf = async (slug: string) => (await t.api<{ messages: Message[] }>(`/agents/${slug}/messages?limit=200`)).body.messages;
+const roundOf = async (review: number, round: number) =>
+  (await t.db.select().from(reviewRounds).where(and(eq(reviewRounds.reviewNumber, review), eq(reviewRounds.round, round))))[0]!;
+const findingsOf = (review: number) => t.db.select().from(reviewFindings).where(eq(reviewFindings.reviewNumber, review)).orderBy(asc(reviewFindings.findingId));
+const reviewOf = async (expectation: number) => (await t.db.select().from(reviews).where(eq(reviews.expectationNumber, expectation)))[0]!;
+
+/** O agente registra a expectativa e devolve o número. */
+async function register(agent: string, folder: string, title: string): Promise<number> {
+  setScript({ [agent]: call("register_expectation", { title, folder, text: EXPECTATION }) });
+  const outcome = await t.neoterm.chat(agent, "registra");
+  return Number(/Expectativa (\d+) registrada/.exec(outcome.text)![1]);
+}
+
+/** Uma rodada inteira: o agente pede, o revisor responde pelo roteiro, e o agente lê o veredito. */
+async function round(agent: string, args: Record<string, unknown>, reviewer: string | string[], read: string): Promise<string> {
+  setScript({ [agent]: [call("request_review", args), read], revisor: reviewer });
+  const outcome = await t.neoterm.chat(agent, "pede a revisão");
+  await waitFor(async () => (await messagesOf(agent)).at(-1)?.text === read, 15_000);
+  return outcome.text;
+}
+
+/** Os campos de um registro que o teste confere. */
+const fields = (finding: typeof reviewFindings.$inferSelect) => {
+  const { reviewNumber: _, foundAt: __, closedAt: ___, ...rest } = finding;
+  return rest;
+};
+
+describe("o registro dos achados", () => {
+  let project: ReturnType<typeof projectRepo>;
+  let expectation: number;
+  let review: number;
+  const args = (commit: string) => ({ expectation, commit, base: project.base, request: "a pessoa pediu x = 2", tested: "rodei" });
+
+  before(async () => {
+    project = projectRepo("projeto-achados");
+    expectation = await register("lia", project.folder, "achados de várias rodadas");
+  });
+
+  it("rodada 1: cada achado vira um registro aberto, com os campos do veredito", async () => {
+    const commit = project.commit("rodada 1");
+    const first = verdict(commit, 1, {
+      achados: [
+        { id: "A1", nivel: "bloqueia", angulo: "bugs", regra: "hw.testes.x", local: "app.ts:1", achado: "o x continua 1", evidencia: "cat app.ts", sugestao: "troque para 2" },
+        { id: "A2", nivel: "sugestao", angulo: "testes", local: "app.test.ts", achado: "falta o teste do x" },
+      ],
+    });
+    await round("lia", args(commit), answer(first), "lia leu a 1");
+    review = (await reviewOf(expectation)).number;
+    const rows = await findingsOf(review);
+    assert.deepEqual(rows.map(fields), [
+      { findingId: "A1", level: "bloqueia", angle: "bugs", rule: "hw.testes.x", location: "app.ts:1", text: "o x continua 1", evidence: "cat app.ts", suggestion: "troque para 2", status: "open", firstRound: 1, lastRound: 1, closedRound: null },
+      { findingId: "A2", level: "sugestao", angle: "testes", rule: null, location: "app.test.ts", text: "falta o teste do x", evidence: null, suggestion: null, status: "open", firstRound: 1, lastRound: 1, closedRound: null },
+    ]);
+    const finished = (await roundOf(review, 1)).finishedAt!;
+    assert.deepEqual(rows.map((row) => row.foundAt.getTime()), [finished.getTime(), finished.getTime()], "apareceu quando a rodada terminou");
+    assert.equal((await roundOf(review, 1)).findingsRecorded, true);
+  });
+
+  it("rodada 2: o resolvido fecha, o que continua é o mesmo registro com os campos novos, e o novo abre", async () => {
+    const commit = project.commit("rodada 2");
+    const second = verdict(commit, 2, {
+      achados: [
+        { id: "A2", nivel: "bloqueia", angulo: "testes", local: "app.test.ts:3", achado: "falta o teste do x, e agora bloqueia" },
+        { id: "A3", nivel: "sugestao", angulo: "simplicidade", local: "app.ts:2", achado: "nome confuso" },
+      ],
+      anteriores: [{ id: "A1", local: "app.ts:1", achado: "o x continua 1", resolvido: true }],
+    });
+    await round("lia", args(commit), answer(second), "lia leu a 2");
+    const rows = await findingsOf(review);
+    assert.deepEqual(
+      rows.map((row) => [row.findingId, row.status, row.level, row.text, row.firstRound, row.lastRound, row.closedRound]),
+      [
+        ["A1", "resolved", "bloqueia", "o x continua 1", 1, 1, 2],
+        ["A2", "open", "bloqueia", "falta o teste do x, e agora bloqueia", 1, 2, null],
+        ["A3", "open", "sugestao", "nome confuso", 2, 2, null],
+      ],
+    );
+    assert.equal(rows[0]!.closedAt?.getTime(), (await roundOf(review, 2)).finishedAt!.getTime());
+  });
+
+  it("rodada 3 aprovada: o dado como resolvido fecha resolvido; o que sumiu, não repetido", async () => {
+    const commit = project.commit("rodada 3");
+    const third = verdict(commit, 3, {
+      status: "aprovado",
+      expectativa: [
+        { id: "E1", resultado: "atendido", evidencia: "x = 2 no app.ts" },
+        { id: "E2", resultado: "pendente" },
+      ],
+      achados: [],
+      anteriores: [{ id: "A3", local: "app.ts:2", achado: "nome confuso", resolvido: true }],
+    });
+    await round("lia", args(commit), answer(third), "lia leu a 3");
+    assert.deepEqual(
+      (await findingsOf(review)).map((row) => [row.findingId, row.status, row.closedRound]),
+      [
+        ["A1", "resolved", 2],
+        ["A2", "dropped", 3],
+        ["A3", "resolved", 3],
+      ],
+    );
+  });
+
+  it("o detalhe mostra a expectativa pelo último veredito, mesmo com uma rodada depois que falhou", async () => {
+    const commit = project.commit("rodada 4");
+    const incoherent = answer(verdict(commit, 4, { status: "aprovado" }));
+    await round("lia", args(commit), [incoherent, incoherent], "lia leu a 4");
+    const detail = await t.api<Record<string, unknown>>(`/reviews/${review}`);
+    assert.deepEqual([detail.body.round, detail.body.state, detail.body.verdictRound], [4, "failed", 3]);
+    assert.deepEqual((detail.body.items as Record<string, unknown>[])[0], { id: "E1", expected: "app.ts exporta x = 2.", pending: false, result: "atendido", evidence: "x = 2 no app.ts" });
+    assert.deepEqual((detail.body.rounds as Record<string, unknown>[]).map((entry) => entry.state), ["changes", "changes", "approved", "failed"]);
+    assert.deepEqual(
+      (detail.body.findings as Record<string, unknown>[]).map((entry) => [entry.id, entry.status]),
+      [
+        ["A1", "resolved"],
+        ["A2", "dropped"],
+        ["A3", "resolved"],
+      ],
+    );
+  });
+
+  it("uma rodada que termina sem veredito não muda nenhum registro", async () => {
+    const before = await findingsOf(review);
+    const commit = project.commit("rodada 5");
+    const incoherent = answer(verdict(commit, 5, { status: "aprovado" }));
+    await round("lia", args(commit), [incoherent, incoherent], "lia leu a 5");
+    assert.equal((await roundOf(review, 5)).status, "failed");
+    assert.deepEqual(await findingsOf(review), before);
+  });
+});
+
+describe("o veredito sem id nos achados", () => {
+  const items = [{ id: "E1", expected: "x = 2", verify: "ler", pending: false }];
+  const base = { status: "mudancas", commit: "abc1234", rodada: 2, expectativa: [{ id: "E1", resultado: "nao_atendido" }] };
+
+  it("achado sem id, id repetido e entrada de anteriores sem id são problemas", () => {
+    const read = readVerdict(
+      answer({
+        ...base,
+        achados: [
+          { nivel: "sugestao", achado: "um achado sem id nenhum" },
+          { id: "A2", nivel: "bloqueia", achado: "um" },
+          { id: " a2", nivel: "sugestao", achado: "dois" },
+        ],
+        anteriores: [{ local: "app.ts:1", achado: "o de antes", resolvido: true }],
+      }),
+      { round: 2, commit: "abc1234", items },
+    );
+    assert.deepEqual(read.ok ? [] : read.problems, [
+      'o achado 1 ("um achado sem id nenhum") não tem "id"',
+      'o id A2 se repete em "achados"',
+      'a entrada 1 de "anteriores" não tem "id" (use o id do achado da rodada passada)',
+    ]);
+    assert.equal(readVerdict(answer({ ...base, achados: [{ id: "A1", nivel: "bloqueia", achado: "um" }], anteriores: [] }), { round: 2, commit: "abc1234", items }).ok, true);
+  });
+
+  it("o neoterm pede a correção dizendo o problema, e o veredito corrigido entra no registro", async () => {
+    const project = projectRepo("projeto-sem-id");
+    const expectation = await register("teo", project.folder, "achado sem id");
+    const commit = project.commit("muda");
+    const withoutId = verdict(commit, 1, { achados: [{ nivel: "bloqueia", angulo: "bugs", local: "app.ts:1", achado: "o x continua 1" }] });
+    await round("teo", { expectation, commit, base: project.base, request: "x", tested: "y" }, [answer(withoutId), answer(verdict(commit, 1))], "teo leu");
+    const correction = fakeCalls().filter((entry) => entry.agent === "revisor").at(-1)!;
+    assert.match(correction.prompt, /^O bloco hw-veredito da rodada 1 não está certo:\n- o achado 1 \("o x continua 1"\) não tem "id"/);
+    const review = (await reviewOf(expectation)).number;
+    assert.deepEqual((await findingsOf(review)).map((row) => [row.findingId, row.status]), [["A1", "open"]]);
+  });
+});
+
+describe("as rodadas que terminaram antes do registro", () => {
+  it("entram quando o motor liga, na ordem das rodadas, uma vez só", async () => {
+    const lia = await ensureAgentRow(t.db, "lia");
+    const conversation = await mainConversation(t.db, lia.id);
+    const [expectation] = await t.db.insert(expectations).values({ title: "de antes", folder: makeFolder("projeto-antes"), agentId: lia.id, agentSlug: "lia" }).returning();
+    const [review] = await t.db
+      .insert(reviews)
+      .values({ expectationNumber: expectation!.number, agentId: lia.id, agentSlug: "lia", folder: expectation!.folder, sessionId: crypto.randomUUID() })
+      .returning();
+    const commit = "a".repeat(40);
+    const done = (n: number, value: Record<string, unknown>) => ({
+      reviewNumber: review!.number,
+      round: n,
+      expectationVersion: 1,
+      commit,
+      base: commit,
+      request: "x",
+      tested: "y",
+      conversationId: conversation.id,
+      status: "done" as const,
+      verdict: value as never,
+      verdictStatus: "mudancas" as const,
+      blockers: 1,
+      delivery: "done" as const,
+      findingsRecorded: false,
+      finishedAt: new Date(Date.now() - (3 - n) * 60_000),
+    });
+    // Gravadas na ordem inversa: quem registra segue a ordem das rodadas, não a das linhas.
+    await t.db.insert(reviewRounds).values(
+      done(2, verdict(commit, 2, { achados: [{ id: "A2", nivel: "bloqueia", achado: "o segundo" }], anteriores: [{ id: "A1", resolvido: true }, { id: "A3", resolvido: false }] })),
+    );
+    await t.db.insert(reviewRounds).values(
+      done(1, verdict(commit, 1, { achados: [{ id: "A1", nivel: "bloqueia", achado: "o primeiro" }, { id: "A3", nivel: "sugestao", achado: "o terceiro" }] })),
+    );
+
+    const restarted = await startNeoterm();
+    try {
+      await restarted.neoterm.reviews.recover();
+      const first = await findingsOf(review!.number);
+      assert.deepEqual(
+        first.map((row) => [row.findingId, row.status, row.firstRound, row.closedRound]),
+        [
+          ["A1", "resolved", 1, 2],
+          ["A2", "open", 2, null],
+          // Em "anteriores" sem estar resolvido: continua aberto.
+          ["A3", "open", 1, null],
+        ],
+      );
+      assert.deepEqual([(await roundOf(review!.number, 1)).findingsRecorded, (await roundOf(review!.number, 2)).findingsRecorded], [true, true]);
+      await restarted.neoterm.reviews.recover();
+      assert.deepEqual(await findingsOf(review!.number), first, "ligar de novo não muda nada");
+    } finally {
+      await restarted.close();
+    }
+  });
+});
+
+describe("list_findings", () => {
+  const one = makeFolder("lista-um");
+  const two = makeFolder("lista-dois");
+  let first: number;
+  let second: number;
+  let firstExpectation: number;
+  const list = async (args: Record<string, unknown>) => {
+    setScript({ lia: call("list_findings", args) });
+    return (await t.neoterm.chat("lia", "lista os achados")).text.replace(/^\[list_findings\] /, "");
+  };
+
+  before(async () => {
+    const review = async (folder: string, author: string, title: string) => {
+      const [expectation] = await t.db.insert(expectations).values({ title, folder, agentId: `id-${author}`, agentSlug: author }).returning();
+      const [row] = await t.db
+        .insert(reviews)
+        .values({ expectationNumber: expectation!.number, agentId: `id-${author}`, agentSlug: author, folder, sessionId: crypto.randomUUID() })
+        .returning();
+      return { review: row!.number, expectation: expectation!.number };
+    };
+    ({ review: first, expectation: firstExpectation } = await review(one, "autor-um", "tarefa um"));
+    second = (await review(two, "autor-dois", "tarefa dois")).review;
+    const third = (await review(makeFolder("lista-tres"), "autor-tres", "tarefa três")).review;
+    const finding = (reviewNumber: number, findingId: string, extra: Partial<typeof reviewFindings.$inferInsert>) =>
+      t.db.insert(reviewFindings).values({ reviewNumber, findingId, level: "bloqueia", text: `achado ${findingId}`, firstRound: 1, lastRound: 1, foundAt: new Date(), ...extra });
+    // 20/11 12:00 e 22/11 23:30 em São Paulo (23/11 02:30 em UTC); 24/11 10:00.
+    await finding(first, "A1", { angle: "bugs", location: "app.ts:1", status: "resolved", closedRound: 2, lastRound: 1, foundAt: new Date("2026-11-20T15:00:00Z") });
+    await finding(first, "A2", { level: "sugestao", angle: "testes", foundAt: new Date("2026-11-23T02:30:00Z") });
+    await finding(second, "A1", { angle: "seguranca", rule: "hw.seguranca.segredo", location: "env.ts:3", status: "dropped", closedRound: 3, lastRound: 2, foundAt: new Date("2026-11-24T13:00:00Z") });
+    // 23/11 01:00 em São Paulo (04:00 em UTC): já é 23/11 nos dois fusos, mas só no da pessoa o dia começou 3 h antes.
+    await finding(third, "A1", { angle: "banco", foundAt: new Date("2026-11-23T04:00:00Z") });
+  });
+
+  it("por projeto: as contagens e os achados, os mais recentes primeiro", async () => {
+    assert.equal(
+      await list({ folder: one }),
+      [
+        "2 achados: 1 bloqueia, 1 sugestão. Por ângulo: bugs 1, testes 1.",
+        "",
+        `- Revisão ${first}, A2 · sugestao · testes · aberto`,
+        `  Expectativa ${firstExpectation}: tarefa um · autor autor-um · projeto ${one} · apareceu dom 22/11 23:30 (rodada 1)`,
+        "  Achado: achado A2",
+        "",
+        `- Revisão ${first}, A1 · bloqueia · bugs · resolvido na rodada 2`,
+        `  Expectativa ${firstExpectation}: tarefa um · autor autor-um · projeto ${one} · apareceu sex 20/11 12:00 (rodada 1)`,
+        "  Local: app.ts:1",
+        "  Achado: achado A1",
+      ].join("\n"),
+    );
+  });
+
+  it("por ângulo, nível e autor; a regra e o não repetido aparecem", async () => {
+    const security = await list({ angle: "seguranca" });
+    assert.match(security, /^1 achado: 1 bloqueia\. Por ângulo: seguranca 1\.\n/);
+    assert.ok(security.includes(`- Revisão ${second}, A1 · bloqueia · seguranca · regra hw.seguranca.segredo · não repetido na rodada 3`), security);
+    assert.match(await list({ folder: one, level: "sugestao" }), /^1 achado: 1 sugestão\. Por ângulo: testes 1\./);
+    assert.match(await list({ author: "autor-dois" }), new RegExp(`^1 achado: .*\\n\\n- Revisão ${second}, A1 `));
+  });
+
+  it("pelo período, no fuso da pessoa, os dois dias inclusive", async () => {
+    // 22/11 23:30 em São Paulo é 23/11 em UTC: entra até 22/11 e não desde 23/11. O de 23/11 01:00 entra desde 23/11.
+    const until = await list({ until: "2026-11-22" });
+    assert.match(until, /^2 achados: /);
+    assert.ok(until.includes(`Revisão ${first}, A2`) && until.includes(`Revisão ${first}, A1`));
+    const since = await list({ since: "2026-11-23", until: "2026-11-24" });
+    assert.match(since, /^2 achados: 2 bloqueiam\. Por ângulo: banco 1, seguranca 1\./);
+    assert.ok(since.includes(`Revisão ${second}, A1`) && since.includes("tarefa três"), since);
+    assert.match(await list({ since: "2026-11-21", until: "2026-11-21" }), /^Nenhum achado com esses filtros\.$/);
+  });
+
+  it("o limite, o filtro sem resultado e a data inválida", async () => {
+    const limited = await list({ folder: one, limit: 1 });
+    assert.match(limited, /^2 achados: 1 bloqueia, 1 sugestão\. Por ângulo: bugs 1, testes 1\.\nMostrando o mais recente\.\n\n- Revisão \d+, A2 /);
+    assert.equal(limited.split("\n- ").length, 2, "um achado só");
+    assert.equal(await list({ author: "ninguem" }), "Nenhum achado com esses filtros.");
+    assert.equal(await list({ since: "23/11/2026" }), 'Não deu: "since" é uma data AAAA-MM-DD, como 2026-11-23; recebi "23/11/2026".');
+    assert.equal(await list({ until: "2026-02-30" }), 'Não deu: "until" é uma data AAAA-MM-DD, como 2026-11-23; recebi "2026-02-30".');
+  });
+
+  it("aparece no prompt dos agentes", () => {
+    const system = fakeCalls().filter((entry) => entry.agent === "lia").at(-1)!.system;
+    assert.match(system, /- list_findings: os achados das revisões de todos os projetos, por projeto, ângulo, nível, autor e período\./);
+  });
+});
+
+describe("o log das revisões", () => {
+  it("GET /reviews: as revisões, da atividade mais recente; GET /reviews/<n>: o detalhe", async () => {
+    const project = projectRepo("projeto-log");
+    const expectation = await register("teo", project.folder, "log das revisões");
+    const commit = project.commit("muda");
+    const changes = verdict(commit, 1, { expectativa: [{ id: "E1", resultado: "nao_atendido", evidencia: "o x ainda é 1" }, { id: "E2", resultado: "pendente" }] });
+    await round("teo", { expectation, commit, base: project.base, request: "x", tested: "y" }, answer(changes), "teo leu o log");
+    const review = (await reviewOf(expectation)).number;
+
+    const { status, body } = await t.api<{ reviews: Record<string, unknown>[] }>("/reviews");
+    assert.equal(status, 200);
+    assert.deepEqual({ ...body.reviews[0], at: typeof body.reviews[0]?.at }, {
+      number: review,
+      expectation,
+      title: "log das revisões",
+      agent: "teo",
+      folder: project.folder,
+      round: 1,
+      state: "changes",
+      blockers: 1,
+      at: "string",
+    });
+    const times = body.reviews.map((entry) => Date.parse(String(entry.at)));
+    assert.deepEqual(times, [...times].sort((a, b) => b - a), "da mais recente para a mais antiga");
+
+    const detail = await t.api<Record<string, unknown>>(`/reviews/${review}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.verdictRound, 1);
+    assert.deepEqual(detail.body.items, [
+      { id: "E1", expected: "app.ts exporta x = 2.", pending: false, result: "nao_atendido", evidence: "o x ainda é 1" },
+      { id: "E2", expected: "pendente: o x pode ser 3?", pending: true, result: "pendente", evidence: null },
+    ]);
+    assert.deepEqual(
+      (detail.body.rounds as Record<string, unknown>[]).map((entry) => [entry.round, entry.commit, entry.state, entry.blockers, entry.error]),
+      [[1, commit, "changes", 1, null]],
+    );
+    assert.deepEqual((detail.body.findings as Record<string, unknown>[]).map((entry) => [entry.id, entry.level, entry.status]), [["A1", "bloqueia", "open"]]);
+    assert.equal((await t.api(`/reviews/9999`)).status, 404);
+    assert.equal((await t.api(`/reviews/abc`)).status, 400);
+  });
+});
+
+describe("o aviso da revisão presa aponta para onde está o veredito", () => {
+  it("no grupo: aponta para o grupo, e a pessoa escrevendo lá não o fecha; uma rodada na conversa direta move o mesmo item; a aprovada fecha", async () => {
+    const project = projectRepo("projeto-aviso-grupo");
+    const expectation = await register("lia", project.folder, "presa no grupo");
+    await t.api("/groups", { body: { slug: "obra-revisao", folder: project.folder, members: ["lia"] } });
+    const group = await getGroup(t.db, "obra-revisao");
+    const lia = await ensureAgentRow(t.db, "lia");
+    const direct = await mainConversation(t.db, lia.id);
+    const [review] = await t.db
+      .insert(reviews)
+      .values({ expectationNumber: expectation, agentId: lia.id, agentSlug: "lia", folder: project.folder, sessionId: crypto.randomUUID() })
+      .returning();
+    const commit = project.commit("muda");
+    const roundRow = (n: number, conversationId: string, verdictStatus: "mudancas" | "aprovado", delivery: "done" | "owed") => ({
+      reviewNumber: review!.number,
+      round: n,
+      expectationVersion: 1,
+      commit,
+      base: project.base,
+      request: "x",
+      tested: "y",
+      conversationId,
+      status: "done" as const,
+      verdict: (verdictStatus === "aprovado"
+        ? verdict(commit, n, { status: "aprovado", expectativa: [{ id: "E1", resultado: "atendido" }, { id: "E2", resultado: "pendente" }], achados: [] })
+        : verdict(commit, n)) as never,
+      verdictStatus,
+      blockers: verdictStatus === "aprovado" ? 0 : 1,
+      delivery,
+      findingsRecorded: true,
+      finishedAt: new Date(),
+    });
+    const open = () => t.db.select().from(attention).where(and(eq(attention.kind, "review_decision"), eq(attention.reviewNumber, review!.number), isNull(attention.resolvedAt)));
+    await t.db.insert(reviewRounds).values([roundRow(1, direct.id, "mudancas", "done"), roundRow(2, direct.id, "mudancas", "done")]);
+
+    // A rodada 3 foi pedida no grupo: o veredito entra lá, e o item aponta para lá.
+    setScript({ lia: "lia leu no grupo" });
+    await t.db.insert(reviewRounds).values(roundRow(3, group.conversationId, "mudancas", "owed"));
+    await t.neoterm.reviews.recover();
+    await waitFor(async () => (await roundOf(review!.number, 3)).delivery === "done", 15_000);
+    const [item] = await open();
+    assert.equal(item?.groupId, group.id);
+    assert.ok(item?.text.endsWith("A decisão é sua: o último veredito está no grupo #obra-revisao."), item?.text);
+    const shown = (await t.neoterm.state()).attention.find((entry) => entry.id === item!.id);
+    assert.deepEqual([shown?.group, shown?.agent], ["obra-revisao", "lia"], "enter abre o grupo");
+    await waitFor(async () => !(await t.neoterm.state()).groups.find((entry) => entry.slug === "obra-revisao")?.busy, 15_000);
+
+    // A pessoa escreve no grupo: o item continua.
+    setScript({ lia: "lia respondeu à pessoa" });
+    await t.api("/groups/obra-revisao/messages", { body: { text: "vou pensar na revisão" } });
+    await waitFor(async () => !(await t.neoterm.state()).groups.find((entry) => entry.slug === "obra-revisao")?.busy, 15_000);
+    assert.deepEqual((await open()).map((entry) => entry.id), [item!.id]);
+
+    // A rodada 4 foi pedida na conversa direta: o mesmo item, agora apontando para ela.
+    setScript({ lia: "lia leu na conversa" });
+    await t.db.insert(reviewRounds).values(roundRow(4, direct.id, "mudancas", "owed"));
+    await t.neoterm.reviews.recover();
+    await waitFor(async () => (await roundOf(review!.number, 4)).delivery === "done", 15_000);
+    const [moved, ...more] = await open();
+    assert.equal(more.length, 0);
+    assert.equal(moved?.id, item!.id);
+    assert.equal(moved?.groupId, null);
+    assert.ok(moved?.text.endsWith("o último veredito está na conversa de lia."), moved?.text);
+
+    // Aprovada na rodada 5: fecha.
+    await t.db.insert(reviewRounds).values(roundRow(5, direct.id, "aprovado", "owed"));
+    await t.neoterm.reviews.recover();
+    await waitFor(async () => (await roundOf(review!.number, 5)).delivery === "done", 15_000);
+    assert.equal((await open()).length, 0);
+    await waitFor(() => t.neoterm.core.engine.running.length === 0, 15_000);
+  });
+});
+
+describe("a tela de revisões", () => {
+  it("abre pela tecla e pelo comando, mostra a lista e o detalhe, e se atualiza sozinha", async () => {
+    const project = projectRepo("projeto-tela");
+    const expectation = await register("teo", project.folder, "a tela de revisões");
+    const commit = project.commit("muda");
+    const changes = verdict(commit, 1, {
+      expectativa: [
+        { id: "E1", resultado: "nao_atendido", evidencia: "o x ainda é 1 no app.ts" },
+        { id: "E2", resultado: "pendente" },
+      ],
+      achados: [
+        { id: "A1", nivel: "bloqueia", angulo: "bugs", local: "app.ts:1", achado: "o x continua 1" },
+        { id: "A2", nivel: "sugestao", angulo: "testes", achado: "falta o teste" },
+      ],
+    });
+    await round("teo", { expectation, commit, base: project.base, request: "x", tested: "y" }, answer(changes), "teo leu a tela");
+    const review = (await reviewOf(expectation)).number;
+
+    const ui = render(h(App, { api: httpApi(t.base), cwd: project.folder, readClipboardImage: async () => null }));
+    const frame = () => ui.lastFrame() ?? "";
+    const seen = (pattern: RegExp | string, timeoutMs = 8000) =>
+      waitFor(() => (typeof pattern === "string" ? frame().includes(pattern) : pattern.test(frame())), timeoutMs).catch(() => {
+        throw new Error(`não apareceu na tela: ${pattern}\n---\n${frame()}`);
+      });
+    const press = async (...keys: string[]) => {
+      for (const key of keys) {
+        ui.stdin.write(key);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+    };
+    try {
+      await seen("AGENTES");
+      // Pelo comando.
+      await press(":reviews");
+      await press("\r");
+      await seen("◆ revisões");
+      await seen(new RegExp(`› ${review}  a tela de revisões`));
+      // A janela do teste tem 100 colunas: o fim da linha (o projeto) é cortado.
+      await seen(/rodada 1 · mudanças \(1 bloqueia\) · hoje \d\d:\d\d · teo · projeto-/);
+      await seen("↑↓ escolhe · enter abre · esc lateral");
+      // O detalhe.
+      await press("\r");
+      await seen("EXPECTATIVA · veredito da rodada 1");
+      await seen(/✗ E1 app\.ts exporta x = 2\./);
+      await seen("o x ainda é 1 no app.ts");
+      await seen(/· E2 pendente: o x pode ser 3\? \(pendente\)/);
+      await seen("RODADAS");
+      await seen(new RegExp(` 1  ${commit.slice(0, 7)}  mudanças \\(1 bloqueia\\)`));
+      await seen("ACHADOS ABERTOS");
+      await seen("A1 · bloqueia · bugs · app.ts:1");
+      await seen("A2 · sugestao · testes");
+      // esc volta à lista; de novo, à lateral; a tecla v abre de novo.
+      await press("\x1b");
+      await seen("↑↓ escolhe · enter abre · esc lateral");
+      await press("\x1b");
+      await seen("↑↓ enter abre · e edita");
+      await press("v");
+      await seen("↑↓ escolhe · enter abre · esc lateral");
+      // Com a tela aberta, um pedido novo aparece sozinho.
+      const another = await register("lia", project.folder, "pedido com a tela aberta");
+      const next = project.commit("outra");
+      await round("lia", { expectation: another, commit: next, base: project.base, request: "x", tested: "y" }, answer(verdict(next, 1)), "lia leu com a tela aberta");
+      await seen(/› \d+  pedido com a tela aberta/);
+      await seen(/rodada 1 · mudanças \(1 bloqueia\) · hoje \d\d:\d\d · lia · projeto-/);
+    } finally {
+      ui.unmount();
+    }
+  });
+});
+
+describe("a migration", () => {
+  it("só cria a tabela dos achados e acrescenta a marca nas rodadas", () => {
+    const migration = readFileSync(new URL("../drizzle/0006_achados.sql", import.meta.url), "utf8");
+    const statements = migration.split("--> statement-breakpoint").map((statement) => statement.trim()).filter(Boolean);
+    assert.equal(statements.length, 3);
+    assert.match(statements[0]!, /^CREATE TABLE `review_findings` \(/);
+    assert.match(statements[0]!, /FOREIGN KEY \(`review_number`\) REFERENCES `reviews`\(`number`\) ON UPDATE no action ON DELETE cascade/);
+    assert.equal(statements[1], "CREATE INDEX `review_findings_found_idx` ON `review_findings` (`found_at`);");
+    assert.equal(statements[2], "ALTER TABLE `review_rounds` ADD `findings_recorded` integer DEFAULT false NOT NULL;");
+  });
+});

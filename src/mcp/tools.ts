@@ -6,6 +6,7 @@ import type { EventBus } from "../events.ts";
 import { AskRefused, type AskResult } from "../agents/ask.ts";
 import { describeVersion, ExpectationRefused, getVersion, getExpectation, registerExpectation, reviseExpectation } from "../review/expectations.ts";
 import { describeReview, ReviewRefused } from "../review/reviews.ts";
+import { describeFindings, FINDINGS_LIMIT, FINDINGS_MAX, localDay, queryFindings } from "../review/findings.ts";
 import { FollowupRefused, scheduleFollowup } from "../routines/followups.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import {
@@ -255,6 +256,43 @@ export function neotermTools(deps: {
             ...(history.length ? ["", "Mudanças:", ...history] : []),
             ...(review.length ? ["", ...review] : []),
           ].join("\n");
+        }),
+    },
+    {
+      name: "list_findings",
+      description:
+        "Lista os achados das revisões do neoterm, de todos os projetos: cada achado de cada revisão uma vez só, com o estado (aberto, resolvido ou não repetido numa rodada seguinte). Filtra por projeto, ângulo, nível, autor e período; os mais recentes primeiro, com a contagem por nível e por ângulo. Use para ver o que as revisões têm apontado, como numa rotina semanal de qualidade.",
+      schema: z.object({
+        folder: z.string().optional().describe("A pasta do projeto"),
+        angle: z.string().optional().describe("O ângulo: bugs, regra_de_negocio, seguranca, banco, testes, simplicidade, telas ou escopo"),
+        level: z.enum(["bloqueia", "sugestao"]).optional().describe("O nível"),
+        author: z.string().optional().describe("O agente que pediu a revisão (o autor do código)"),
+        since: z.string().optional().describe("Desde esta data, inclusive: AAAA-MM-DD, no fuso da pessoa, pela data em que o achado apareceu"),
+        until: z.string().optional().describe("Até esta data, inclusive: AAAA-MM-DD"),
+        limit: z.number().int().min(1).max(FINDINGS_MAX).optional().describe(`Quantos achados mostrar (${FINDINGS_LIMIT} sem dizer)`),
+      }),
+      run: (caller, args) =>
+        asAnswer(async () => {
+          const input = args as { folder?: string; angle?: string; level?: "bloqueia" | "sugestao"; author?: string; since?: string; until?: string; limit?: number };
+          const day = (value: string | undefined, label: string) => {
+            if (!value?.trim()) return undefined;
+            const bounds = localDay(value, caller.timeZone);
+            if (!bounds) throw new ReviewRefused(`"${label}" é uma data AAAA-MM-DD, como 2026-11-23; recebi "${value}"`);
+            return bounds;
+          };
+          const since = day(input.since, "since")?.start;
+          const until = day(input.until, "until")?.end;
+          if (since && until && since > until) throw new ReviewRefused('"since" vem depois de "until"');
+          const result = await queryFindings(db, {
+            ...(input.folder ? { folder: input.folder } : {}),
+            ...(input.angle ? { angle: input.angle } : {}),
+            ...(input.level ? { level: input.level } : {}),
+            ...(input.author ? { author: input.author } : {}),
+            ...(since ? { since } : {}),
+            ...(until ? { until } : {}),
+            ...(input.limit ? { limit: input.limit } : {}),
+          });
+          return describeFindings(result, { timeZone: caller.timeZone, now: now() });
         }),
     },
     ...(deps.review

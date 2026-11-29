@@ -11,7 +11,7 @@
 | Mensagem nova | `•` depois do nome |
 | Tem notas | `✎` depois do nome |
 | Precisa de você | itens em amarelo; `enter` abre, `x` dispensa |
-| Painel, integrações, config | `d`, `i`, `c` |
+| Painel, revisões, integrações, config | `d`, `v`, `i`, `c` |
 
 ## Conversa
 
@@ -45,6 +45,7 @@ Salvam sozinhas em `~/.neoterm/agents/<nome>/notas.txt`. O agente não as vê.
 | Tela | Abre com | Mostra |
 | --- | --- | --- |
 | Painel | `d`, `:dashboard` | motor, máquina, plano, trabalho do dia, agentes |
+| Revisões | `v`, `:reviews` | as revisões dos agentes; `enter` abre o detalhe |
 | Integrações | `i`, `:mcp` | MCPs do Claude Code |
 | Config | `c`, `:config` | cor da interface, modelo padrão |
 | Processos | `s`, `:processes` | memória e serviços do agente; `x` encerra |

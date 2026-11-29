@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { argOf, closedEarly, FAKE_STATE, fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+import { answer, call, EXPECTATION, git, projectRepo, skillsRepo, verdict } from "./review-helpers.ts";
 
 const { readSettings, writeSettings } = await import("../src/config.ts");
 const { attention, expectations, reviewRounds, reviews } = await import("../src/db/schema.ts");
@@ -17,72 +17,6 @@ const { and, eq, isNull } = await import("drizzle-orm");
  * Pedir revisão: o revisor roda numa sessão própria (o Claude falso faz o papel dele, pelo roteiro
  * "revisor"), o veredito é conferido e entregue a quem pediu, que é acordado.
  */
-
-const git = (repo: string, ...args: string[]) =>
-  execFileSync("git", ["-C", repo, "-c", "user.name=teste", "-c", "user.email=teste@neoterm", ...args], { encoding: "utf8" }).trim();
-
-/** Um repositório de skills como o do time, com a hw:revisao. */
-function skillsRepo(): string {
-  const repo = makeFolder("skills-revisao");
-  git(repo, "init", "-q", "-b", "main");
-  mkdirSync(join(repo, ".claude-plugin"), { recursive: true });
-  writeFileSync(join(repo, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "hw", version: "0.1.0" }));
-  mkdirSync(join(repo, "skills", "revisao"), { recursive: true });
-  writeFileSync(join(repo, "skills", "revisao", "SKILL.md"), "---\nname: revisao\ndescription: revisa\n---\nrevise\n");
-  writeFileSync(join(repo, "MODO.md"), "# Modo do time\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "skills");
-  return repo;
-}
-
-/** O projeto: um repositório com a base e um commit por cima. */
-function projectRepo(name: string): { folder: string; base: string; commit: (message: string) => string } {
-  const folder = makeFolder(name);
-  git(folder, "init", "-q", "-b", "main");
-  writeFileSync(join(folder, "app.ts"), "export const x = 1;\n");
-  git(folder, "add", "-A");
-  git(folder, "commit", "-q", "-m", "base");
-  const base = git(folder, "rev-parse", "HEAD");
-  let counter = 1;
-  return {
-    folder: realpathSync(folder),
-    base,
-    commit: (message: string) => {
-      writeFileSync(join(folder, "app.ts"), `export const x = ${++counter};\n`);
-      git(folder, "commit", "-q", "-am", message);
-      return git(folder, "rev-parse", "HEAD");
-    },
-  };
-}
-
-const EXPECTATION = `**Objetivo.** O x passa a valer 2.
-
-**Resultados esperados.**
-- E1. app.ts exporta x = 2.
-- E2. pendente: o x pode ser 3?
-
-**Como verificar.**
-- E1. Ler o arquivo.
-
-**Fora de escopo.** O resto do app.
-`;
-
-type Verdict = Record<string, unknown>;
-const verdict = (commit: string, round: number, extra: Partial<Verdict> = {}): Verdict => ({
-  status: "mudancas",
-  commit,
-  rodada: round,
-  expectativa: [
-    { id: "E1", resultado: "nao_atendido", evidencia: "x = 1" },
-    { id: "E2", resultado: "pendente" },
-  ],
-  fora_de_escopo_ok: true,
-  achados: [{ id: "A1", nivel: "bloqueia", angulo: "bugs", local: "app.ts:1", achado: "o x continua 1", evidencia: "cat app.ts" }],
-  anteriores: [],
-  ...extra,
-});
-const answer = (value: Verdict, summary = "Revisei o commit.") => `${summary}\n\n\`\`\`json hw-veredito\n${JSON.stringify(value, null, 2)}\n\`\`\``;
-const call = (tool: string, args: Record<string, unknown>) => `!mcp ${tool} ${JSON.stringify(args)}`;
 
 let t: TestNeoterm;
 let offsetMs = 0;

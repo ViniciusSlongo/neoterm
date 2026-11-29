@@ -78,6 +78,17 @@ export function readVerdict(
   const answered = new Set(verdict.expectativa.map((item) => item.id.toUpperCase()));
   const missing = expected.items.map((item) => item.id).filter((id) => !answered.has(id));
   if (missing.length > 0) problems.push(`"expectativa" não diz o resultado de ${missing.join(", ")}`);
+  // O id é a chave do registro dos achados (Parte 4): o mesmo achado mantém o id em todas as rodadas.
+  const seen = new Set<string>();
+  verdict.achados.forEach((finding, index) => {
+    const id = finding.id?.trim() ? findingKey(finding.id) : undefined;
+    if (!id) problems.push(`o achado ${index + 1} ("${shorten(finding.achado)}") não tem "id"`);
+    else if (seen.has(id)) problems.push(`o id ${id} se repete em "achados"`);
+    else seen.add(id);
+  });
+  (verdict.anteriores ?? []).forEach((entry, index) => {
+    if (!entry.id?.trim()) problems.push(`a entrada ${index + 1} de "anteriores" não tem "id" (use o id do achado da rodada passada)`);
+  });
   if (verdict.status === "aprovado") {
     const blocking = verdict.achados.filter((finding) => finding.nivel === "bloqueia");
     const failed = verdict.expectativa.filter((item) => item.resultado === "nao_atendido");
@@ -85,6 +96,16 @@ export function readVerdict(
     if (failed.length > 0) problems.push(`"aprovado" com ${failed.map((item) => item.id).join(", ")} não atendido`);
   }
   return problems.length > 0 ? { ok: false, problems } : { ok: true, verdict };
+}
+
+/** O id de um achado como chave: sem espaços e em maiúsculas ("a1 " e "A1" são o mesmo). */
+export function findingKey(id: string): string {
+  return id.trim().toUpperCase();
+}
+
+function shorten(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
 }
 
 /** Os achados que bloqueiam, numa linha cada: "A1 · src/x.ts:10 · o que está errado". */

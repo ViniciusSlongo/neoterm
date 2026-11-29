@@ -14,6 +14,7 @@ export type CommandName =
   | "pause"
   | "resume"
   | "dashboard"
+  | "reviews"
   | "mcp"
   | "config"
   | "effort";
@@ -40,6 +41,7 @@ export const COMMANDS: Command[] = [
   { name: "pause", aliases: [], description: "pausa as rotinas e retornos do agente", agentOnly: true },
   { name: "resume", aliases: [], description: "volta a rodar o que foi pausado", agentOnly: true },
   { name: "dashboard", aliases: ["dash"], description: "resumo do neoterm: motor, plano, agentes" },
+  { name: "reviews", aliases: ["revisoes", "revisões"], description: "revisões dos agentes: a lista e o detalhe de cada uma" },
   { name: "mcp", aliases: [], description: "integrações do Claude Code (só ver)" },
   { name: "config", aliases: ["settings"], description: "cor da interface e modelo padrão dos agentes" },
   {
@@ -119,7 +121,7 @@ export const KEYS: { where: string; keys: [string, string][] }[] = [
       ["r", "rotinas"],
       ["p", "pausa ou retoma"],
       ["n · g", "novo agente · novo grupo"],
-      ["d · i · c", "painel · integrações · config"],
+      ["d · v · i · c", "painel · revisões · integrações · config"],
       ["?", "esta ajuda"],
       ["q", "sai (o motor continua)"],
     ],

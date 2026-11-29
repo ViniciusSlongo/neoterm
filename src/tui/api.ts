@@ -1,5 +1,6 @@
 import type { Dashboard } from "../dashboard.ts";
 import type { Integrations } from "../integrations.ts";
+import type { ReviewDetail, ReviewSummary } from "../review/log.ts";
 import type { AgentProcess } from "../processes.ts";
 import type { AgentFields, GroupFields } from "./forms.ts";
 import { readEvents } from "../cli/client.ts";
@@ -69,6 +70,9 @@ export interface NeotermApi {
   updateAgent(slug: string, patch: { title?: string; role?: string; model?: string | null; effort?: string | null; folders?: string[] }): Promise<void>;
   /** As integrações (MCP), como o Claude Code as vê. */
   integrations(refresh?: boolean): Promise<Integrations>;
+  /** As revisões, da mais recente; e o detalhe de uma. */
+  reviews(): Promise<ReviewSummary[]>;
+  review(number: number): Promise<ReviewDetail>;
   /** O que o grupo é hoje (membros em ordem: o primeiro coordena) e a edição. */
   groupDefinition(slug: string): Promise<GroupFields>;
   updateGroup(slug: string, patch: { folder?: string; objective?: string; members?: string[] }): Promise<void>;
@@ -147,6 +151,8 @@ export function httpApi(base: string = DAEMON_URL): NeotermApi {
     processes: (slug) => call<{ processes: AgentProcess[]; totalBytes: number }>(`/agents/${slug}/processes`),
     stopProcesses: async (slug, target) => (await call<{ stopped: number[] }>(`/agents/${slug}/processes/stop`, { body: target })).stopped,
     integrations: (refresh) => call<Integrations>(`/integrations${refresh ? "?refresh=1" : ""}`),
+    reviews: async () => (await call<{ reviews: ReviewSummary[] }>("/reviews")).reviews,
+    review: (number) => call<ReviewDetail>(`/reviews/${number}`),
     groupDefinition: (slug) => call<GroupFields>(`/groups/${slug}/definition`),
     updateGroup: async (slug, patch) => void (await call(`/groups/${slug}`, { method: "PATCH", body: patch })),
     deleteAgent: async (slug) => void (await call(`/agents/${slug}`, { method: "DELETE", body: { confirm: true } })),

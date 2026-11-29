@@ -86,6 +86,25 @@ async function reviewed(sha: string, verdictStatus: "aprovado" | "mudancas" = "a
   return { expectation: expectation!.number, review: review!.number };
 }
 
+/** Mais uma rodada de uma revisão: com veredito, sem veredito (falhou) ou ainda rodando. */
+async function addRound(review: number, round: number, sha: string, outcome: "aprovado" | "mudancas" | "failed" | "running", finishedAt: Date) {
+  const agent = await ensureAgentRow(t.db, "dev");
+  const conversation = await mainConversation(t.db, agent.id);
+  await t.db.insert(reviewRounds).values({
+    reviewNumber: review,
+    round,
+    expectationVersion: 1,
+    commit: sha,
+    base: sha,
+    request: "x",
+    tested: "y",
+    conversationId: conversation.id,
+    status: outcome === "failed" || outcome === "running" ? outcome : "done",
+    ...(outcome === "aprovado" || outcome === "mudancas" ? { verdictStatus: outcome } : {}),
+    ...(outcome === "running" ? {} : { finishedAt }),
+  });
+}
+
 function writeHook(path: string, body: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
@@ -233,6 +252,30 @@ describe("o registro do commit aprovado", () => {
     assert.equal((await t.api(`/reviews/approved/${commit("nunca revisado")}`)).status, 404);
     assert.equal((await t.api(`/reviews/approved/${approved.slice(0, 12)}`)).status, 400);
     assert.equal((await t.api(`/reviews/approved/${approved.toUpperCase()}`)).status, 400);
+  });
+});
+
+describe("o veredito mais recente do commit", () => {
+  it("aprovado e depois com mudanças não sobe; uma rodada depois que falhou, ou que ainda roda, não tira a aprovação", async () => {
+    const head = commit("revisto duas vezes");
+    const { review } = await reviewed(head);
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    await addRound(review, 2, head, "mudancas", at(1));
+    assert.deepEqual(await t.api(`/reviews/approved/${head}`), { status: 404, body: { approved: false } });
+    const refused = await agentRuns("git push origin HEAD:refs/heads/main");
+    assert.ok(refused.startsWith("[sh 1] ") && refused.includes(`commit ${head.slice(0, 7)}: sem revisão aprovada`), refused);
+    assert.notEqual(remoteRef("refs/heads/main"), head);
+    // Aprovado de novo na rodada 3; a 4 falhou e a 5 ainda roda: vale a 3.
+    await addRound(review, 3, head, "aprovado", at(2));
+    await addRound(review, 4, head, "failed", at(3));
+    await addRound(review, 5, head, "running", at(4));
+    const approved = await t.api<Record<string, unknown>>(`/reviews/approved/${head}`);
+    assert.equal(approved.status, 200);
+    assert.equal(approved.body.round, 3);
+    assert.match(await agentRuns("git push origin HEAD:refs/heads/main"), /^\[sh 0\]/);
+    assert.equal(remoteRef("refs/heads/main"), head);
+    // A rodada que "roda" é só do teste: sai, para nenhum revisor tentar rodá-la.
+    await t.db.delete(reviewRounds).where(and(eq(reviewRounds.reviewNumber, review), eq(reviewRounds.round, 5)));
   });
 });
 

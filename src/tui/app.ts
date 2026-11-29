@@ -12,6 +12,8 @@ import { type FormState, formKey, renderForm, setFieldValue, valuesOf } from "./
 import { editAgentForm, editGroupForm, newAgentForm, newGroupForm, newRoutineForm } from "./forms.ts";
 import { renderDashboard } from "./dashboard.ts";
 import { renderIntegrations } from "./integrations.ts";
+import { renderReviewDetail, renderReviewList } from "./reviews.ts";
+import type { ReviewDetail, ReviewSummary } from "../review/log.ts";
 import type { Integrations } from "../integrations.ts";
 import type { Dashboard } from "../dashboard.ts";
 import * as editor from "./editor.ts";
@@ -42,6 +44,7 @@ type Item =
   | { kind: "group"; slug: string }
   | { kind: "attention"; id: string }
   | { kind: "dashboard" }
+  | { kind: "reviews" }
   | { kind: "integrations" }
   | { kind: "config" }
   | { kind: "new-agent" }
@@ -75,6 +78,7 @@ function itemsOf(state: NeotermState | null): Item[] {
     ...state.groups.map((group) => ({ kind: "group", slug: group.slug }) as const),
     ...state.attention.map((item) => ({ kind: "attention", id: item.id }) as const),
     { kind: "dashboard" },
+    { kind: "reviews" },
     { kind: "integrations" },
     { kind: "config" },
     { kind: "new-agent" },
@@ -488,6 +492,7 @@ export function App({
           else setUnread((current) => new Set(current).add(key));
         }
         if (event.what === "routines") void loadRoutines();
+        if (event.what === "reviews") setReviewsVersion((value) => value + 1);
         // Outra janela do neoterm mudou a cor ou o modelo: lê de novo.
         if (event.what === "settings") setSettingsVersion((value) => value + 1);
         refreshStateSoon();
@@ -565,7 +570,8 @@ export function App({
   const isDashboard = item?.kind === "dashboard";
   const isIntegrations = item?.kind === "integrations";
   const isConfig = item?.kind === "config";
-  const isPage = isDashboard || isIntegrations || isConfig;
+  const isReviews = item?.kind === "reviews";
+  const isPage = isDashboard || isIntegrations || isConfig || isReviews;
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   // As páginas rolam de cima para baixo: quantas linhas do topo já passaram.
@@ -617,6 +623,75 @@ export function App({
   useEffect(() => {
     if (isIntegrations) loadIntegrations();
   }, [isIntegrations, loadIntegrations]);
+
+  // ---------- revisões: a lista e o detalhe de uma ----------
+  const [reviewList, setReviewList] = useState<ReviewSummary[] | null>(null);
+  const [reviewIndex, setReviewIndex] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState<number | null>(null);
+  const [reviewData, setReviewData] = useState<ReviewDetail | null>(null);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
+  // Muda a cada aviso do motor de que uma revisão mudou: com a tela aberta, ela carrega de novo.
+  const [reviewsVersion, setReviewsVersion] = useState(0);
+  useEffect(() => {
+    if (!isReviews) return;
+    let alive = true;
+    api.reviews().then(
+      (list) => {
+        if (!alive) return;
+        setReviewList(list);
+        setReviewsError(null);
+      },
+      (error: Error) => alive && setReviewsError(error.message),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, isReviews, reviewsVersion]);
+  useEffect(() => {
+    if (!isReviews || reviewOpen === null) return;
+    let alive = true;
+    api.review(reviewOpen).then(
+      (detail) => {
+        if (!alive) return;
+        setReviewData(detail);
+        setReviewsError(null);
+      },
+      (error: Error) => alive && setReviewsError(error.message),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, isReviews, reviewOpen, reviewsVersion]);
+  useEffect(() => {
+    if (!isReviews) {
+      setReviewOpen(null);
+      setReviewData(null);
+    }
+  }, [isReviews]);
+  const handleReviews = (input: string, key: InkKey) => {
+    if (reviewOpen !== null) {
+      if (key.escape) {
+        setReviewOpen(null);
+        setReviewData(null);
+        return;
+      }
+      if (key.upArrow || key.downArrow) return scrollPage(key.downArrow ? SCROLL_LINES : -SCROLL_LINES);
+      if (input === "j" || key.pageDown) return scrollPage(key.pageDown ? Math.max(viewport.height - 2, 1) : 1);
+      if (input === "k" || key.pageUp) return scrollPage(key.pageUp ? -Math.max(viewport.height - 2, 1) : -1);
+      return;
+    }
+    if (key.escape || key.tab) return setFocus("sidebar");
+    const last = Math.max((reviewList?.length ?? 0) - 1, 0);
+    if (key.upArrow || input === "k") return setReviewIndex((value) => Math.max(Math.min(value, last) - 1, 0));
+    if (key.downArrow || input === "j") return setReviewIndex((value) => Math.min(value + 1, last));
+    if (key.return) {
+      const chosen = reviewList?.[Math.min(reviewIndex, last)];
+      if (!chosen) return;
+      setReviewData(null);
+      setPageTop(0);
+      setReviewOpen(chosen.number);
+    }
+  };
 
   // ---------- configuração: cor e modelo padrão ----------
   const [savedAccent, setSavedAccent] = useState(DEFAULT_ACCENT);
@@ -950,6 +1025,8 @@ export function App({
         return openProcesses();
       case "dashboard":
         return openDashboard();
+      case "reviews":
+        return openReviews();
       case "mcp":
         return openIntegrations();
       case "config":
@@ -1061,7 +1138,7 @@ export function App({
     );
   };
 
-  const openPage = (kind: "dashboard" | "integrations" | "config") => {
+  const openPage = (kind: "dashboard" | "reviews" | "integrations" | "config") => {
     const at = items.findIndex((candidate) => candidate.kind === kind);
     if (at < 0) return;
     setSelected(at);
@@ -1069,6 +1146,7 @@ export function App({
     setFocus("main");
   };
   const openDashboard = () => openPage("dashboard");
+  const openReviews = () => openPage("reviews");
   const openConfig = () => openPage("config");
   const openIntegrations = () => openPage("integrations");
 
@@ -1090,6 +1168,7 @@ export function App({
     if (input === "r") return openRoutines();
     if (input === "s" && item?.kind === "agent") return openProcesses();
     if (input === "d") return openDashboard();
+    if (input === "v") return openReviews();
     if (input === "?") return openHelp();
     if (input === "i") return openIntegrations();
     if (input === "c") return openConfig();
@@ -1580,6 +1659,7 @@ export function App({
     if (mode === "processes") return handleProcesses(input, key);
     if (mode === "attention") return handleAttention(input, key);
     if (isConfig) return handleConfig(input, key);
+    if (isReviews) return handleReviews(input, key);
     if (isPage) {
       if (key.upArrow || key.downArrow) return scrollPage(key.downArrow ? SCROLL_LINES : -SCROLL_LINES);
       if (input === "j" || key.pageDown) return scrollPage(key.pageDown ? Math.max(viewport.height - 2, 1) : 1);
@@ -1793,6 +1873,8 @@ export function App({
     sidebar.push(h(Box, { key: "spacer", flexGrow: 1 }));
     const dashboardAt = items.findIndex((candidate) => candidate.kind === "dashboard");
     sidebar.push(row("dashboard", dashboardAt === index, [h(Text, { color: theme.accent }, "◆"), " painel"], "◆ painel", "d", theme.accent));
+    const reviewsAt = items.findIndex((candidate) => candidate.kind === "reviews");
+    sidebar.push(row("reviews", reviewsAt === index, [h(Text, { color: theme.accent }, "◆"), " revisões"], "◆ revisões", "v", theme.accent));
     const integrationsAt = items.findIndex((candidate) => candidate.kind === "integrations");
     sidebar.push(row("integrations", integrationsAt === index, [h(Text, { color: theme.accent }, "◆"), " integrações"], "◆ integrações", "i", theme.accent));
     const configAt = items.findIndex((candidate) => candidate.kind === "config");
@@ -1824,6 +1906,10 @@ export function App({
       { color: theme.muted },
       integrationsLoading ? "verificando…" : integrations ? `verificado ${clock(integrations.checkedAt, timeZone)} · r verifica de novo` : "",
     );
+  } else if (isReviews) {
+    const open = reviewOpen !== null ? reviewList?.find((entry) => entry.number === reviewOpen) : undefined;
+    headerLeft = h(Text, null, title("revisões"), h(Text, { color: theme.muted }, reviewOpen !== null ? ` · revisão ${reviewOpen}${open ? ` · ${open.agent}` : ""}` : " · pedidas pelos agentes com request_review"));
+    headerRight = h(Text, { color: theme.muted }, reviewList ? `${reviewList.length} ${reviewList.length === 1 ? "revisão" : "revisões"}` : "");
   } else if (isDashboard) {
     headerLeft = title("painel");
     headerRight = h(Text, { color: theme.muted }, dashboard ? `atualizado ${clock(dashboard.generatedAt, timeZone)} · a cada 5 s` : "carregando…");
@@ -1935,6 +2021,12 @@ export function App({
   } else if (isPage) {
     const content = isConfig
       ? renderConfig({ index: configIndex, saved: savedAccent, typing: customHex, model: defaultModel, focused: focus === "main", error: configError })
+      : isReviews
+      ? reviewOpen !== null
+        ? reviewData
+          ? renderReviewDetail(reviewData, { width: mainWidth - 3, timeZone, now: new Date() })
+          : h(Text, { color: reviewsError ? theme.red : theme.muted }, reviewsError ? `não carreguei a revisão: ${reviewsError}` : "carregando a revisão…")
+        : renderReviewList(reviewList, { index: reviewIndex, height: Math.max(viewport.height, 2), timeZone, now: new Date(), error: reviewsError })
       : isIntegrations
       ? renderIntegrations(integrations, { loading: integrationsLoading, error: integrationsError })
       : dashboard
@@ -2113,6 +2205,7 @@ export function App({
   else if (focus === "sidebar") hints = "↑↓ enter abre · e edita · n agente · g grupo · ? ajuda";
   else if (isConfig) hints = customHex !== null ? "digite #RRGGBB · enter aplica · esc desiste" : "↑↓ prévia da cor · enter salva · ←→ modelo · esc lateral";
   else if (isIntegrations) hints = "r verifica de novo · j/k rolam · esc lateral";
+  else if (isReviews) hints = reviewOpen !== null ? "↑↓ ou j/k rolam · esc volta à lista" : "↑↓ escolhe · enter abre · esc lateral";
   else if (isDashboard) hints = "j/k rolam · esc lateral";
   else if (mode === "processes") hints = confirmStop ? `${confirmStop === "all" ? "X" : "x"} de novo encerra · qualquer outra tecla desiste` : "↑↓ escolhe · x encerra · X encerra todos · enter detalhe · esc volta";
   else if (mode === "routines") hints = "↑↓ escolhe · n nova · espaço liga/desliga · x roda agora · d apaga · esc volta";

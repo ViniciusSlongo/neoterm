@@ -86,10 +86,20 @@ aparece em **precisa de você**, e o agente é avisado para não pedir outra rod
 decidir. A contagem recomeça depois de uma rodada aprovada, e a aprovada fecha o item.
 `get_expectation` mostra as rodadas e o commit aprovado.
 
+A tela **revisões** (`v` na lateral, ou `:reviews`) lista todas as revisões: agente, projeto,
+título, rodada, estado e hora. `enter` abre o detalhe: a expectativa item por item, com o resultado e
+a evidência do último veredito, as rodadas e os achados abertos.
+
+Cada achado de um veredito vira um registro, pelo id que o revisor deu (A1, A2…): o mesmo achado em
+várias rodadas é um registro só. Ele fica aberto enquanto está no veredito, resolvido quando o
+revisor o dá como resolvido, ou não repetido quando some do veredito seguinte. Os agentes consultam
+com `list_findings`, por projeto, ângulo, nível, autor e período.
+
 ## Trava de push
 
-O git dos agentes só sobe o commit aprovado numa revisão do neoterm. O push de um commit sem
-aprovação é recusado, e a mensagem diz ao agente o que fazer. O seu push manual passa.
+O git dos agentes só sobe o commit aprovado numa revisão do neoterm. Vale o veredito mais recente do
+commit: aprovado e depois com mudanças não sobe. O push de um commit sem aprovação é recusado, e a
+mensagem diz ao agente o que fazer. O seu push manual passa.
 
 - Vale para todo processo que o motor abre para um agente, e para o que ele rodar. A trava vai no
   ambiente do processo (um hook pre-push pela configuração do git); nada é gravado nos repositórios,

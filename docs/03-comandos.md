@@ -28,6 +28,7 @@ Também dá para escrever o comando inteiro, com `:` ou `/` na frente.
 | `:pause` | | pausa rotinas e retornos do agente |
 | `:resume` | | volta a rodar |
 | `:dashboard` | `:dash` | painel |
+| `:reviews` | `:revisoes`, `:revisões` | revisões |
 | `:mcp` | | integrações |
 | `:config` | `:settings` | cor e modelo padrão |
 
@@ -52,7 +53,7 @@ Também dá para escrever o comando inteiro, com `:` ou `/` na frente.
 | `r` | rotinas |
 | `p` | pausa ou retoma |
 | `n`, `g` | novo agente, novo grupo |
-| `d`, `i`, `c` | painel, integrações, config |
+| `d`, `v`, `i`, `c` | painel, revisões, integrações, config |
 | `?` | ajuda |
 | `q` | sai |
 

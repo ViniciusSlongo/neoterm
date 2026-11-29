@@ -25,6 +25,7 @@ import type { NeotermEvent, TurnEvent } from "../events.ts";
 import { GroupProblem, addMember, createGroup, deleteGroup, getGroup, removeMember, updateGroup } from "../groups/store.ts";
 import { FollowupRefused, cancelFollowup, pendingFollowups } from "../routines/followups.ts";
 import { ExpectationRefused, getExpectation, listExpectations } from "../review/expectations.ts";
+import { listReviews, reviewDetail } from "../review/log.ts";
 import { approvalOf } from "../review/reviews.ts";
 import { FULL_SHA } from "../runner/push-gate.ts";
 import {
@@ -373,6 +374,14 @@ export function createApp(neoterm: Neoterm): Hono {
       if (error instanceof ExpectationRefused) return c.json({ error: error.message }, 404);
       throw error;
     }
+  });
+  // O log das revisões (Parte 4): a lista e o detalhe de uma, para a tela de revisões.
+  app.get("/reviews", async (c) => c.json({ reviews: await listReviews(db, Number(c.req.query("limit") ?? 100) || 100) }));
+  app.get("/reviews/:number", async (c) => {
+    const number = Number(c.req.param("number"));
+    if (!Number.isInteger(number) || number < 1) throw new BadRequest("o número da revisão é um inteiro");
+    const detail = await reviewDetail(db, number);
+    return detail ? c.json(detail) : c.json({ error: `não existe revisão ${number}` }, 404);
   });
   // O commit aprovado (Parte 3): a trava de push dos agentes pergunta aqui, pelo SHA completo.
   app.get("/reviews/approved/:commit", async (c) => {

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import type { Database } from "./db/client.ts";
 import { type AttentionKind, agents, attention, groups } from "./db/schema.ts";
 import type { EventBus } from "./events.ts";
@@ -33,15 +33,23 @@ export type AttentionItem = {
 
 export async function raiseAttention(db: Database, bus: EventBus, input: AttentionInput): Promise<string> {
   const same: SQL[] = [eq(attention.kind, input.kind), isNull(attention.resolvedAt)];
-  same.push(input.agentId ? eq(attention.agentId, input.agentId) : isNull(attention.agentId));
-  same.push(input.groupId ? eq(attention.groupId, input.groupId) : isNull(attention.groupId));
-  same.push(input.routineId ? eq(attention.routineId, input.routineId) : isNull(attention.routineId));
-  same.push(input.reviewNumber !== undefined ? eq(attention.reviewNumber, input.reviewNumber) : isNull(attention.reviewNumber));
-  same.push(input.tool ? eq(attention.tool, input.tool) : isNull(attention.tool));
+  if (input.reviewNumber !== undefined) {
+    // O assunto é a revisão: o item é um só, e aponta para onde foi o último veredito (o grupo ou a conversa direta).
+    same.push(eq(attention.reviewNumber, input.reviewNumber));
+  } else {
+    same.push(input.agentId ? eq(attention.agentId, input.agentId) : isNull(attention.agentId));
+    same.push(input.groupId ? eq(attention.groupId, input.groupId) : isNull(attention.groupId));
+    same.push(input.routineId ? eq(attention.routineId, input.routineId) : isNull(attention.routineId));
+    same.push(isNull(attention.reviewNumber));
+    same.push(input.tool ? eq(attention.tool, input.tool) : isNull(attention.tool));
+  }
   const [open] = await db.select({ id: attention.id }).from(attention).where(and(...same)).limit(1);
   let id: string;
   if (open) {
-    await db.update(attention).set({ text: input.text, createdAt: new Date() }).where(eq(attention.id, open.id));
+    await db
+      .update(attention)
+      .set({ text: input.text, createdAt: new Date(), agentId: input.agentId ?? null, groupId: input.groupId ?? null })
+      .where(eq(attention.id, open.id));
     id = open.id;
   } else {
     const [created] = await db.insert(attention).values(input).returning({ id: attention.id });
@@ -77,12 +85,16 @@ export async function resolveAttentionOf(db: Database, bus: EventBus, subject: {
   if (updated.length > 0) bus.changed("attention");
 }
 
-/** Resolve os itens abertos de um tipo num grupo, como quando a pessoa responde ao grupo. */
+/**
+ * Resolve os itens do grupo que esperavam a pessoa escrever nele (o freio e o pedido de decisão), como
+ * quando ela responde ao grupo. Uma revisão presa que aponta para o grupo fica: ela se resolve com a
+ * aprovação, ou dispensada.
+ */
 export async function resolveGroupAttention(db: Database, bus: EventBus, groupId: string): Promise<void> {
   const updated = await db
     .update(attention)
     .set({ resolvedAt: new Date() })
-    .where(and(eq(attention.groupId, groupId), isNull(attention.resolvedAt)))
+    .where(and(eq(attention.groupId, groupId), inArray(attention.kind, ["group_waiting", "group_stopped"]), isNull(attention.resolvedAt)))
     .returning({ id: attention.id });
   if (updated.length > 0) bus.changed("attention");
 }
