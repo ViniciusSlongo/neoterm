@@ -96,6 +96,8 @@ export async function wakeInChat(
     prompt: string;
     /** No começo do turno, depois de juntar os avisos: grava o que o prompt já leva (a nota de uma entrega). */
     onStart?: (agentRow: AgentRow) => Promise<void>;
+    /** Conferido com a vez na mão: false desiste (uma retomada cancelada enquanto esperava a vez). */
+    wanted?: () => Promise<boolean>;
     readOnly?: boolean;
   },
 ): Promise<TurnOutcome | undefined> {
@@ -104,6 +106,7 @@ export async function wakeInChat(
     const agentRow = await findAgentRow(db, input.slug);
     const conversation = await conversationById(db, input.conversationId);
     if (!agentRow || agentRow.deletedAt || !conversation || conversation.archivedAt || conversation.agentId !== agentRow.id) return undefined;
+    if (input.wanted && !(await input.wanted())) return undefined;
     // Os avisos antes da nota: ela vai no prompt e não se repete entre eles. Sem turno (pausado), ela
     // fica na conversa e entra nos avisos do próximo turno.
     const prompt = await withNotices(db, conversation.id, agentRow.id, input.prompt);

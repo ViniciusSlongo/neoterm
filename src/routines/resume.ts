@@ -1,4 +1,4 @@
-import { and, count, eq, gte, ne } from "drizzle-orm";
+import { and, count, eq, gte, inArray, ne } from "drizzle-orm";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { errorMessage } from "../db/client.ts";
@@ -30,7 +30,10 @@ import { getRoutine } from "./store.ts";
  *   limite que não renova quando ele achava não virar um laço.
  *
  * Se a pessoa retoma a conversa antes (um turno dela termina bem depois da renovação), a retomada
- * que sobrou é cancelada: a sessão já andou, com o pedido que tinha parado junto.
+ * que sobrou é cancelada: a sessão já andou, com o pedido que tinha parado junto. Vale também para a
+ * que o relógio já pegou e espera a vez do agente atrás do turno da pessoa: ela confere, com a vez na
+ * mão, se ainda vale (fireFollowup). Uma retomada não pode estar rodando nessa hora, porque o turno
+ * da pessoa é que tem a vez do agente.
  */
 
 export const RESUMES_PER_DAY = 3;
@@ -148,7 +151,7 @@ export class PlanLimitResumes {
     const cancelled = await db
       .update(followups)
       .set({ status: "cancelled", finishedAt: now() })
-      .where(and(this.#session(spec), eq(followups.status, "scheduled")))
+      .where(and(this.#session(spec), inArray(followups.status, ["scheduled", "running"])))
       .returning({ id: followups.id });
     if (cancelled.length > 0) bus.changed("routines");
   }

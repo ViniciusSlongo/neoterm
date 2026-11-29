@@ -57,6 +57,8 @@ type Hop = {
   delivery?: { agentId: string; note: () => Promise<void> };
   /** Num grupo parado no freio, não roda (uma retomada depois do limite do plano). */
   holdIfStopped?: boolean;
+  /** Conferido com a vez na mão: false desiste (uma retomada cancelada enquanto esperava a vez). */
+  wanted?: () => Promise<boolean>;
   /** Continua um turno que só lia e avisava: este também só avisa. */
   readOnly?: boolean;
 };
@@ -125,7 +127,12 @@ export class GroupEngine {
     group: GroupDetail,
     agentSlug: string,
     call: string,
-    options: { delivery?: { agentId: string; note: () => Promise<void> }; holdIfStopped?: boolean; readOnly?: boolean } = {},
+    options: {
+      delivery?: { agentId: string; note: () => Promise<void> };
+      holdIfStopped?: boolean;
+      wanted?: () => Promise<boolean>;
+      readOnly?: boolean;
+    } = {},
   ): Promise<TurnOutcome | undefined> {
     return this.#schedule(group.id, agentSlug, {
       origin: "followup",
@@ -133,6 +140,7 @@ export class GroupEngine {
       call,
       ...(options.delivery ? { delivery: options.delivery } : {}),
       ...(options.holdIfStopped ? { holdIfStopped: true } : {}),
+      ...(options.wanted ? { wanted: options.wanted } : {}),
       ...(options.readOnly ? { readOnly: true } : {}),
     });
   }
@@ -175,6 +183,7 @@ export class GroupEngine {
       await hop.delivery.note();
     }
     if ((hop.delivery || hop.holdIfStopped) && (await groupStopped(db, group.id))) return undefined;
+    if (hop.wanted && !(await hop.wanted())) return undefined;
 
     if (member.agent.pausedAt && (hop.calledBy || hop.origin !== "person")) {
       await this.#notice(group, `${slug} está pausado e não respondeu.`, { notice: "agent_paused" });

@@ -19,7 +19,7 @@ const { and, eq } = await import("drizzle-orm");
 let t: TestNeoterm;
 before(async () => {
   t = await startNeoterm();
-  for (const slug of ["ana", "bia", "caio", "duda", "eli", "fabi", "gabi"]) await makeAgent(slug, {});
+  for (const slug of ["ana", "bia", "caio", "duda", "eli", "fabi", "gabi", "hugo", "iris"]) await makeAgent(slug, {});
 });
 after(() => t.close());
 
@@ -99,6 +99,40 @@ describe("retomar depois do limite do plano", () => {
     const answer = await t.neoterm.chat("bia", "conseguiu?");
     assert.equal(answer.text, "respondi agora");
     assert.equal((await resumesOf("bia"))[0]?.status, "cancelled");
+    setScript({});
+  });
+
+  it("se a pessoa retoma a conversa e a retomada já esperava a vez atrás dela, a retomada desiste", async () => {
+    setScript({ hugo: [`!erro ${LIMIT.text}`, "!dormir 1500\nrespondi agora, depois da renovação", "não devia rodar"] });
+    await t.neoterm.chat("hugo", "me ajuda com a nota fiscal");
+    assert.equal((await resumesOf("hugo"))[0]?.status, "scheduled");
+    // A pessoa escreve depois da renovação; o relógio pega a retomada com o turno dela em andamento.
+    const person = t.neoterm.chat("hugo", "conseguiu?");
+    await waitFor(() => t.neoterm.core.engine.running.includes("hugo"));
+    await afterRenewal();
+    await waitFor(async () => (await resumesOf("hugo"))[0]?.status === "running");
+    assert.equal((await person).text, "respondi agora, depois da renovação");
+    await waitFor(async () => (await resumesOf("hugo"))[0]?.status === "cancelled");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(!callsOf("hugo").some((call) => call.prompt.startsWith("[O plano renovou]")), "a retomada não rodou");
+    assert.equal((await resumesOf("hugo"))[0]?.status, "cancelled");
+    setScript({});
+  });
+
+  it("uma rotina que dá certo depois da renovação não cancela a retomada da pessoa", async () => {
+    setScript({ iris: [`!erro ${LIMIT.text}`, "rotina feita", "continuei o pedido da pessoa"] });
+    await t.neoterm.chat("iris", "organiza as faturas");
+    const created = await t.api<{ routine: { id: string } }>("/routines", {
+      body: { agent: "iris", title: "rotina", instruction: "confira as filas", cron: "0 8 * * *" },
+    });
+    await t.db.update(routines).set({ nextRunAt: new Date(Date.now() + 2 * 86_400_000) }).where(eq(routines.id, created.body.routine.id));
+    const [routine] = await t.db.select().from(routines).where(eq(routines.id, created.body.routine.id));
+    const ran = await t.neoterm.routines.fire(routine!);
+    assert.equal(ran?.ok, true);
+    assert.equal((await resumesOf("iris"))[0]?.status, "scheduled", "a rotina não é a pessoa");
+    await afterRenewal();
+    await waitFor(async () => (await messagesOf("iris")).at(-1)?.text === "continuei o pedido da pessoa");
+    await t.db.delete(routines).where(eq(routines.id, routine!.id));
     setScript({});
   });
 
@@ -194,6 +228,25 @@ describe("retomar depois do limite do plano", () => {
     setScript({});
   });
 
+  it("no grupo, a retomada que esperava a vez atrás da pessoa também desiste", async () => {
+    await t.api("/groups", { body: { slug: "volta", folder: makeFolder("grupo-volta"), members: ["iris", "hugo"] } });
+    setScript({ iris: [`!erro ${LIMIT.text}`, "!dormir 1500\nrespondi no grupo", "não devia rodar"] });
+    const group = await getGroup(t.db, "volta");
+    const inGroup = async () => (await resumesOf("iris")).filter((row) => row.conversationId === group.conversationId);
+    await t.api("/groups/volta/messages", { body: { text: "@iris fecha o mês" } });
+    await waitFor(async () => (await inGroup())[0]?.status === "scheduled");
+    await t.api("/groups/volta/messages", { body: { text: "@iris e aí?" } });
+    await waitFor(() => t.neoterm.core.engine.running.includes("iris"));
+    await afterRenewal();
+    await waitFor(async () => (await inGroup())[0]?.status === "running");
+    await waitFor(async () => (await groupMessages("volta")).at(-1)?.text === "respondi no grupo");
+    await waitFor(async () => (await inGroup())[0]?.status === "cancelled");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(!callsOf("iris").some((call) => call.prompt.includes("[O plano renovou]\nO seu último turno neste grupo")), "a retomada não rodou");
+    assert.equal((await inGroup())[0]?.status, "cancelled");
+    setScript({});
+  });
+
   it("um retorno do próprio agente que para no limite também é retomado", async () => {
     const ana = await ensureAgentRow(t.db, "ana");
     const conversation = await mainConversation(t.db, ana.id);
@@ -243,8 +296,12 @@ describe("retomar depois do limite do plano", () => {
   it("os retornos que o agente agenda não contam as retomadas do neoterm nos limites dele", async () => {
     const eli = await ensureAgentRow(t.db, "eli");
     const conversation = await mainConversation(t.db, eli.id);
+    // 5 esperando e 20 nas últimas 24 h: os dois limites do agente, se as retomadas contassem.
     for (let index = 0; index < 5; index++) {
       await t.db.insert(followups).values({ agentId: eli.id, conversationId: conversation.id, reason: "retomada", kind: "plan_limit", dueAt: new Date(Date.now() + 3_600_000) });
+    }
+    for (let index = 0; index < 20; index++) {
+      await t.db.insert(followups).values({ agentId: eli.id, conversationId: conversation.id, reason: "retomada", kind: "plan_limit", status: "done", dueAt: new Date() });
     }
     const own = await scheduleFollowup(t.db, { agentId: eli.id, conversationId: conversation.id, minutes: 10, reason: "voltar ao alerta" });
     assert.equal(own.kind, "agent");

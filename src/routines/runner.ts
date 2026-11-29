@@ -181,8 +181,12 @@ export class RoutineRunner {
       .where(sql`${followups.id} = ${followup.id} and ${followups.status} = 'scheduled'`)
       .returning();
     if (!claimed) return undefined;
+    // Só a partir de "running": uma retomada cancelada enquanto esperava a vez fica cancelada.
     const finish = (status: "done" | "skipped") =>
-      db.update(followups).set({ status, finishedAt: new Date() }).where(eq(followups.id, followup.id));
+      db
+        .update(followups)
+        .set({ status, finishedAt: new Date() })
+        .where(sql`${followups.id} = ${followup.id} and ${followups.status} = 'running'`);
     const agentRow = await agentRowById(db, followup.agentId);
     if (!agentRow || agentRow.deletedAt || agentRow.pausedAt) {
       await finish("skipped");
@@ -207,13 +211,19 @@ export class RoutineRunner {
         });
       }
       const readOnly = claimed.readOnly ? { readOnly: true } : {};
+      // A pessoa pode ter retomado a conversa enquanto a retomada esperava a vez do agente.
+      const wanted = async () => {
+        const [current] = await db.select({ status: followups.status }).from(followups).where(eq(followups.id, followup.id));
+        return current?.status === "running";
+      };
+      const guard = resume ? { wanted } : {};
       if (conversation.groupId) {
         const group = await getGroupById(db, conversation.groupId);
         bus.changed("messages", { kind: "group", slug: group?.slug ?? "" });
         const outcome = !group
           ? undefined
           : resume
-            ? await this.#groups.wake(group, agentRow.slug, RESUME_CALL, { holdIfStopped: true, ...readOnly })
+            ? await this.#groups.wake(group, agentRow.slug, RESUME_CALL, { holdIfStopped: true, ...guard, ...readOnly })
             : await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction);
         // Saiu do grupo, pausado na espera, grupo sumido: o retorno não rodou.
         if (!outcome) status = "skipped";
@@ -226,6 +236,7 @@ export class RoutineRunner {
         prompt: resume
           ? RESUME_PROMPT
           : `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`,
+        ...guard,
         ...readOnly,
       });
       // Pausado ou excluído enquanto esperava a vez: o retorno não rodou.
