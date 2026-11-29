@@ -108,7 +108,16 @@ O relatório sai em PDF.
     // Na linha do título também é regra; "Nenhuma" diz que não há.
     const inline = parseExpectation(`${base}**Regras de negócio.** Desconto de 10% para clientes antigos.\n`);
     assert.deepEqual(inline.ok ? [] : inline.problems, ['regra de negócio sem fonte: "Desconto de 10% para clientes antigos."']);
-    assert.ok(parseExpectation(`${base}**Regras de negócio.** Nenhuma.\n`).ok);
+    for (const none of ["Nenhuma.", "Nenhuma regra nova.", "Não há.", "Não há regras.", "N/A", "Sem regras.", "Nenhuma regra de negócio."]) {
+      assert.ok(parseExpectation(`${base}**Regras de negócio.** ${none}\n`).ok, none);
+    }
+    // "Nenhuma" só vale inteira: uma regra que começa com a palavra precisa da fonte.
+    for (const rule of ["Nenhuma cobrança antes da entrega.", "Sem regra de arredondamento: o valor é truncado.", "N/A para clientes do exterior."]) {
+      const parsed = parseExpectation(`${base}**Regras de negócio.**\n- ${rule}\n`);
+      assert.deepEqual(parsed.ok ? [] : parsed.problems, [`regra de negócio sem fonte: "${rule}"`], rule);
+    }
+    const glued = parseExpectation(`${base}**Regras de negócio.** Nenhuma nova.\nDesconto de 10% para clientes antigos.\n`);
+    assert.equal(glued.ok, false);
     // Uma linha que só começa em negrito não encerra a seção: a regra depois dela é conferida.
     const bold = parseExpectation(`${base}**Regras de negócio.**\n**Atenção:** valem só para o Brasil.\n- Desconto de 10% para clientes antigos.\n`);
     assert.equal(bold.ok, false);
@@ -126,6 +135,28 @@ O relatório sai em PDF.
     );
     assert.ok(flush.ok, flush.ok ? "" : flush.problems.join("; "));
     assert.match(flush.value.items[0]!.verify!, /# cria o banco/);
+  });
+
+  it("pendente é o item que começa com a marca ou termina com ela entre parênteses, não o que só a cita", () => {
+    const parsed = parseExpectation(
+      '**Objetivo.** x\n\n**Resultados esperados.**\n- E1. pendente: dias úteis ou corridos?\n- E2. O prazo vence no dia 10 (pendente: conta o sábado?)\n- E3. A ferramenta recusa o texto sem a marca "pendente:" nas regras.\n\n**Como verificar.**\n- E3. teste.\n\n**Fora de escopo.** a',
+    );
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.problems.join("; "));
+    assert.deepEqual(parsed.value.items.map((item) => [item.id, item.pending]), [
+      ["E1", true],
+      ["E2", true],
+      ["E3", false],
+    ]);
+  });
+
+  it("uma frase antes do bloco de código, ou espaço depois da linguagem, não esconde as seções", () => {
+    const sections = "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n\n**Regras de negócio.** Nenhuma.";
+    assert.ok(parseExpectation(`A expectativa:\n\n\`\`\`markdown\n${sections}\n\`\`\``).ok);
+    const spaced = parseExpectation(`\`\`\`markdown \n${sections}\n\`\`\``);
+    assert.ok(spaced.ok);
+    // Sem as regras, a cerca de fechar cairia no "Fora de escopo" se o bloco não fosse tirado.
+    const lastOutOfScope = parseExpectation(`\`\`\`markdown \n${sections.replace("\n\n**Regras de negócio.** Nenhuma.", "")}\n\`\`\``);
+    assert.equal(lastOutOfScope.ok && lastOutOfScope.value.outOfScope, "a");
   });
 
   it("recusa uma seção repetida e aceita o texto dentro de um bloco de código", () => {

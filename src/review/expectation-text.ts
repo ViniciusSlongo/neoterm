@@ -39,8 +39,14 @@ const SECTION_LINE = /^\s*(?:#{1,6}\s*(?:\*\*)?|\*\*)\s*(objetivo|resultados esp
 const OTHER_HEADER = /^(?:#{1,6}\s|\*\*[^*]+\*\*\s*[.:]?\s*$)/;
 /** A fonte de uma regra, "(fonte: …)", ou a pergunta que ainda espera a pessoa, "pendente: …". */
 const SOURCED = /fonte\s*:|pendente\s*:/i;
-/** A seção de regras que diz que não há nenhuma. */
-const NO_RULES = /^(nenhuma|não há|n\/a|sem regras?)\b/i;
+/** A seção de regras que diz, inteira, que não há nenhuma ("Nenhuma.", "Não há regras."). */
+const NO_RULES = /^(nenhuma|n[ãa]o h[áa]|n\/a|sem regras?)(\s+regras?(\s+de\s+neg[oó]cio)?)?(\s+novas?)?\s*\.?$/i;
+/**
+ * Item pendente: começa com a marca ("- E3. pendente: …") ou termina com ela entre parênteses
+ * ("… (pendente: dias úteis ou corridos?)"). Citar a marca no meio do texto não conta.
+ */
+const PENDING = /^[\s`*_"']*pendente\s*:|\(\s*pendente\s*:[^)]*\)\s*\.?\s*$/i;
+const FENCE = /^\s*```/;
 const ITEM_LINE = /^[-*]\s+(?:\*\*)?\s*(E\d+(?:\s*(?:,|\be\b|\ba\b|até|-|–|—)\s*E\d+)*)\s*(?:\*\*)?\s*[.:)]\s*(?:\*\*)?\s*(.*)$/i;
 const BULLET = /^[-*]\s+/;
 
@@ -50,8 +56,8 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
   let current: Section | undefined;
   let fenced = false;
   for (const line of unfence(text.replace(/\r\n?/g, "\n")).split("\n")) {
-    // Dentro de um bloco de código (um comando em "Como verificar"), nada é título.
-    if (/^\s*```/.test(line)) fenced = !fenced;
+    // Dentro de um bloco de código numa seção (um comando em "Como verificar"), nada é título.
+    if (current && FENCE.test(line)) fenced = !fenced;
     const header = fenced ? null : SECTION_LINE.exec(line);
     if (header) {
       current = SECTIONS[normalize(header[1]!)];
@@ -93,7 +99,7 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
       problems.push(`${id} aparece duas vezes em "Resultados esperados"`);
       continue;
     }
-    items.push({ id, expected: block.text, verify: null, pending: /pendente\s*:/i.test(block.text) });
+    items.push({ id, expected: block.text, verify: null, pending: PENDING.test(block.text.split("\n")[0]!) });
   }
   if (sections.has("results") && items.length === 0) problems.push(`nenhum item "- E1. …" em "Resultados esperados"`);
 
@@ -124,7 +130,7 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
 
 /** O texto inteiro dentro de um bloco de código (o agente copiou o modelo da skill): sem a cerca. */
 function unfence(text: string): string {
-  const fenced = /^\s*```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(text);
+  const fenced = /^\s*```[\w-]*[ \t]*\n([\s\S]*?)\n```\s*$/.exec(text);
   return fenced ? fenced[1]! : text;
 }
 
@@ -173,7 +179,14 @@ function idsOf(spec: string): string[] {
 function rules(lines: readonly string[]): string[] {
   const found: string[] = [];
   let open = false;
+  let fenced = false;
   for (const line of lines) {
+    // Um bloco de código nas regras é exemplo, não regra.
+    if (FENCE.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
     if (!line.trim()) {
       open = false;
       continue;
