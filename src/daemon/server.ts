@@ -24,6 +24,7 @@ import { applyMigrations, connect, errorMessage } from "../db/client.ts";
 import type { NeotermEvent, TurnEvent } from "../events.ts";
 import { GroupProblem, addMember, createGroup, deleteGroup, getGroup, removeMember, updateGroup } from "../groups/store.ts";
 import { FollowupRefused, cancelFollowup, pendingFollowups } from "../routines/followups.ts";
+import { ExpectationRefused, getExpectation, listExpectations } from "../review/expectations.ts";
 import {
   createRoutine,
   deleteRoutine,
@@ -127,7 +128,8 @@ export function createApp(neoterm: Neoterm): Hono {
       error instanceof AgentProblem ||
       error instanceof GroupProblem ||
       error instanceof RoutineRefused ||
-      error instanceof FollowupRefused
+      error instanceof FollowupRefused ||
+      error instanceof ExpectationRefused
     ) {
       return c.json({ error: error.message }, 422);
     }
@@ -352,6 +354,22 @@ export function createApp(neoterm: Neoterm): Hono {
     return c.json({ runs: list });
   });
   app.get("/followups", async (c) => c.json({ followups: await pendingFollowups(db) }));
+  // As expectativas registradas pelos agentes (só leitura): as mais recentes, de um projeto se dito.
+  app.get("/expectations", async (c) => {
+    const folder = c.req.query("folder");
+    const limit = Number(c.req.query("limit") ?? 50) || 50;
+    return c.json({ expectations: await listExpectations(db, { ...(folder ? { folder } : {}), limit }) });
+  });
+  app.get("/expectations/:number", async (c) => {
+    const number = Number(c.req.param("number"));
+    if (!Number.isInteger(number) || number < 1) throw new BadRequest("o número da expectativa é um inteiro");
+    try {
+      return c.json(await getExpectation(db, number));
+    } catch (error) {
+      if (error instanceof ExpectationRefused) return c.json({ error: error.message }, 404);
+      throw error;
+    }
+  });
   app.delete("/followups/:id", async (c) => {
     const ok = await cancelFollowup(db, c.req.param("id"));
     if (ok) bus.changed("routines");

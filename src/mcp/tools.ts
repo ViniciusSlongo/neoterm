@@ -4,6 +4,7 @@ import { forget, MemoryRefused, remember } from "../agents/memory.ts";
 import type { Database } from "../db/client.ts";
 import type { EventBus } from "../events.ts";
 import { AskRefused, type AskResult } from "../agents/ask.ts";
+import { describeVersion, ExpectationRefused, getVersion, getExpectation, registerExpectation, reviseExpectation } from "../review/expectations.ts";
 import { FollowupRefused, scheduleFollowup } from "../routines/followups.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import {
@@ -29,7 +30,13 @@ async function asAnswer<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    if (error instanceof RoutineRefused || error instanceof FollowupRefused || error instanceof MemoryRefused || error instanceof AskRefused) {
+    if (
+      error instanceof RoutineRefused ||
+      error instanceof FollowupRefused ||
+      error instanceof MemoryRefused ||
+      error instanceof AskRefused ||
+      error instanceof ExpectationRefused
+    ) {
       throw new ToolRefusal(`Não deu: ${error.message}.`);
     }
     throw error;
@@ -167,6 +174,80 @@ export function neotermTools(deps: {
           } satisfies ToolDefinition,
         ]
       : []),
+    {
+      name: "register_expectation",
+      description:
+        "Registra a expectativa de uma tarefa que vai terminar em commit, antes de editar qualquer arquivo: o texto da skill hw:expectativa (Objetivo, Resultados esperados com itens E1, E2…, Como verificar, Fora de escopo e Regras de negócio com a fonte). Devolve o número dela: é a versão registrada que o revisor confere. Para mudar depois, use revise_expectation.",
+      schema: z.object({
+        title: z.string().min(1).describe("O título curto da tarefa"),
+        folder: z.string().min(1).describe("A pasta do projeto, um caminho absoluto"),
+        text: z.string().min(1).describe("O texto inteiro da expectativa, no formato da skill hw:expectativa"),
+      }),
+      run: (caller, args) =>
+        asAnswer(async () => {
+          const input = args as { title: string; folder: string; text: string };
+          const { expectation, version } = await registerExpectation(db, {
+            agent: { id: caller.agentId, slug: caller.slug },
+            title: input.title,
+            folder: input.folder,
+            text: input.text,
+          });
+          return `Expectativa ${expectation.number} registrada (${describeVersion(version)}). Use o número ${expectation.number} ao pedir revisão; para mudar a expectativa, revise_expectation.`;
+        }),
+    },
+    {
+      name: "revise_expectation",
+      description:
+        "Grava uma versão nova de uma expectativa que você registrou, quando o pedido mudou ou um item estava errado. A versão anterior fica guardada. Diga o que mudou, por quê e quem pediu. Nunca mude a expectativa para caber no que o código acabou fazendo.",
+      schema: z.object({
+        expectation: z.number().int().min(1).describe("O número da expectativa"),
+        text: z.string().min(1).describe("O texto inteiro da versão nova"),
+        what: z.string().min(1).describe("O que mudou"),
+        why: z.string().min(1).describe("Por quê"),
+        requested_by: z.string().min(1).describe("Quem pediu: a pessoa (com a data), o revisor (com o achado) ou você"),
+      }),
+      run: (caller, args) =>
+        asAnswer(async () => {
+          const input = args as { expectation: number; text: string; what: string; why: string; requested_by: string };
+          const { expectation, version, removed } = await reviseExpectation(db, {
+            agentId: caller.agentId,
+            number: input.expectation,
+            text: input.text,
+            what: input.what,
+            why: input.why,
+            by: input.requested_by,
+          });
+          const gone = removed.length === 0 ? "" : removed.length === 1 ? ` Saiu o item ${removed[0]}.` : ` Saíram os itens ${removed.join(", ")}.`;
+          return `Expectativa ${expectation.number}: ${describeVersion(version)} registrada. A versão ${version.version - 1} continua guardada.${gone}`;
+        }),
+    },
+    {
+      name: "get_expectation",
+      description:
+        "Lê uma expectativa registrada: o texto da versão atual (ou de uma versão pedida) e o histórico das mudanças, com o que mudou, por quê e quem pediu. Use ao retomar uma tarefa ou para conferir a expectativa de uma revisão.",
+      schema: z.object({
+        expectation: z.number().int().min(1).describe("O número da expectativa"),
+        version: z.number().int().min(1).optional().describe("Uma versão; sem isto, a atual"),
+      }),
+      run: (caller, args) =>
+        asAnswer(async () => {
+          const input = args as { expectation: number; version?: number };
+          const { expectation, version } = await getVersion(db, input.expectation, input.version);
+          const { versions } = await getExpectation(db, input.expectation);
+          const when = (date: Date) => describeWhen(date, caller.timeZone, now());
+          const history = versions
+            .filter((entry) => entry.version > 1)
+            .map((entry) => `- versão ${entry.version}, ${when(entry.createdAt)}: ${entry.changeWhat} Por quê: ${entry.changeWhy} Quem pediu: ${entry.changeBy}`);
+          return [
+            `Expectativa ${expectation.number}: ${expectation.title}`,
+            `Projeto: ${expectation.folder} · registrada por ${expectation.agentSlug}, ${when(expectation.createdAt)} · ${versions.length} ${versions.length === 1 ? "versão" : "versões"}`,
+            `Esta é a ${describeVersion(version)}${version.version === versions.length ? " (a atual)" : ""}.`,
+            "",
+            version.text,
+            ...(history.length ? ["", "Mudanças:", ...history] : []),
+          ].join("\n");
+        }),
+    },
     {
       name: "remember",
       description:

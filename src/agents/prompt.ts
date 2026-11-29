@@ -87,6 +87,7 @@ function toolsText(colleagues?: { slug: string; title: string }[]): string {
     "- create_routine, list_routines, update_routine, delete_routine: quando a pessoa pedir algo recorrente (\"todo dia\", \"toda sexta às 17h\"), crie uma rotina em vez de só prometer. Diga em palavras quando ela vai rodar.",
     "- schedule_followup: para voltar a esta conversa sozinho daqui a um tempo.",
     "- remember e forget: para fatos duráveis sobre a pessoa ou o trabalho, não para o que só vale agora.",
+    "- register_expectation, revise_expectation e get_expectation: a expectativa de cada tarefa que vai terminar em commit (skill hw:expectativa), registrada antes de editar; mudança só com o que mudou, por quê e quem pediu.",
     "Serviços que você deixar rodando (servidores, watchers, processos em segundo plano) ficam marcados como seus: a pessoa vê quanto gastam e pode encerrar. Quando um trabalho acabar, encerre o que não precisa mais ficar de pé.",
   ];
   if (colleagues && colleagues.length > 0) {

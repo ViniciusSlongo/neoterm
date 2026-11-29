@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { ExpectationItem } from "../review/expectation-text.ts";
 
 /*
  * O banco (SQLite, um arquivo em ~/.neoterm/neoterm.db) guarda o que o sistema registra:
@@ -300,6 +301,47 @@ export const consults = sqliteTable(
       .on(table.fromAgentId, table.toAgentId, table.conversationId, table.questionHash)
       .where(sql`status in ('queued', 'running')`),
   ],
+);
+
+/**
+ * A expectativa de uma tarefa (src/review/expectations.ts), no formato da skill hw:expectativa. A
+ * cabeça diz de quem é e de que projeto; cada versão é gravada uma vez e não muda mais. Mudar a
+ * expectativa é gravar a versão seguinte, com o que mudou, por quê e quem pediu. O número é o que
+ * agentes e pessoas usam para falar dela ("expectativa 7").
+ */
+export const expectations = sqliteTable(
+  "expectations",
+  {
+    number: integer("number").primaryKey({ autoIncrement: true }),
+    title: text("title").notNull(),
+    /** A pasta do projeto, um caminho absoluto. */
+    folder: text("folder").notNull(),
+    /** Quem registrou: só ele grava versões novas. Sem chave estrangeira, para o registro durar. */
+    agentId: text("agent_id").notNull(),
+    /** O nome dele na hora do registro. */
+    agentSlug: text("agent_slug").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [index("expectations_folder_idx").on(table.folder, table.createdAt)],
+);
+
+export const expectationVersions = sqliteTable(
+  "expectation_versions",
+  {
+    number: integer("expectation_number")
+      .notNull()
+      .references(() => expectations.number, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    text: text("text").notNull(),
+    /** Os itens E1, E2… lidos do texto quando a versão foi gravada. */
+    items: text("items", { mode: "json" }).$type<ExpectationItem[]>().notNull(),
+    /** Da versão 2 em diante: o que mudou, por quê e quem pediu. */
+    changeWhat: text("change_what"),
+    changeWhy: text("change_why"),
+    changeBy: text("change_by"),
+    createdAt: createdAt(),
+  },
+  (table) => [primaryKey({ columns: [table.number, table.version] })],
 );
 
 /** O que precisa da pessoa: um acesso pedido, uma rotina com problema, um grupo esperando. */

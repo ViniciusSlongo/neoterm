@@ -68,6 +68,13 @@ Peça na conversa: "pergunta ao dev onde está a planilha". O agente consulta o 
 estiver ocupado, a pergunta entra na fila dele e vai quando ele ficar livre. Se ele estiver ocupado
 ou demorar, a resposta chega depois, na conversa de quem perguntou, e ele continua de onde parou.
 
+## Expectativa das tarefas
+
+Antes de uma tarefa que vai terminar em commit, o agente registra a expectativa dela com
+`register_expectation` e recebe um número ("expectativa 7"). Cada versão fica guardada. Para mudar,
+ele grava uma versão nova com `revise_expectation`, dizendo o que mudou, por quê e quem pediu.
+`get_expectation` mostra o texto e o histórico.
+
 ## Subagentes
 
 Quando o agente divide o trabalho em subagentes (a ferramenta Agent do Claude Code), cada um aparece

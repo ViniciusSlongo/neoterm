@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+const { parseExpectation } = await import("../src/review/expectation-text.ts");
+
+const VALID = `## Expectativa: filtro por status
+
+**Objetivo.** A lista de pedidos filtra por status.
+
+**Resultados esperados.**
+- E1. Com o filtro "aberto", a lista mostra só os pedidos abertos.
+- E2. O filtro fica na URL:
+  - ao recarregar, continua aplicado;
+  - ao limpar, sai da URL.
+- E3. pendente: o filtro "atrasado" conta dias úteis ou corridos?
+
+**Como verificar.**
+- E1 a E2: teste de tela com três pedidos, um de cada status.
+- E2. Recarregar a página com ?status=aberto.
+
+**Fora de escopo.** A exportação em CSV.
+
+**Regras de negócio.**
+- Pedido aberto é o que não foi faturado (fonte: a pessoa em 28/11/2026).
+- pendente: atrasado em dias úteis ou corridos?
+
+**Mudanças.**
+- 29/11: E2 acrescentado.
+`;
+
+describe("o texto da expectativa", () => {
+  it("lê os itens, o que se espera, como verificar e os pendentes", () => {
+    const parsed = parseExpectation(VALID);
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.problems.join("; "));
+    assert.equal(parsed.value.objective, "A lista de pedidos filtra por status.");
+    assert.equal(parsed.value.outOfScope, "A exportação em CSV.");
+    assert.deepEqual(
+      parsed.value.items.map((item) => [item.id, item.pending]),
+      [
+        ["E1", false],
+        ["E2", false],
+        ["E3", true],
+      ],
+    );
+    assert.equal(parsed.value.items[1]!.expected, "O filtro fica na URL:\n- ao recarregar, continua aplicado;\n- ao limpar, sai da URL.");
+    assert.equal(parsed.value.items[1]!.verify, "teste de tela com três pedidos, um de cada status.\nRecarregar a página com ?status=aberto.");
+    assert.equal(parsed.value.items[0]!.verify, "teste de tela com três pedidos, um de cada status.");
+    assert.equal(parsed.value.items[2]!.verify, null, "o pendente pode ficar sem verificação");
+  });
+
+  it("aceita as variações comuns: cabeçalho, dois-pontos, item em negrito, lista de ids", () => {
+    const parsed = parseExpectation(`### Objetivo
+O relatório sai em PDF.
+
+### Resultados esperados:
+- **E1.** O botão gera o PDF.
+- E2: O PDF tem o logo.
+* E3) O nome do arquivo tem a data.
+
+**Como verificar:**
+- E1, E2 e E3: gerar um relatório de teste.
+
+**Fora de escopo**: o envio por e-mail.
+`);
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.problems.join("; "));
+    assert.deepEqual(
+      parsed.value.items.map((item) => [item.id, item.verify]),
+      [
+        ["E1", "gerar um relatório de teste."],
+        ["E2", "gerar um relatório de teste."],
+        ["E3", "gerar um relatório de teste."],
+      ],
+    );
+    assert.equal(parsed.value.outOfScope, "o envio por e-mail.");
+  });
+
+  it("diz tudo o que está fora do formato, de uma vez", () => {
+    const parsed = parseExpectation(`**Resultados esperados.**
+- E1. Uma coisa.
+- E1. Repetida.
+- E2. Sem verificação.
+
+**Como verificar.**
+- E1. Rodar.
+- E7. Um item que não existe.
+
+**Regras de negócio.**
+- Desconto de 10% para clientes antigos.
+`);
+    assert.equal(parsed.ok, false);
+    assert.deepEqual(parsed.ok ? [] : parsed.problems, [
+      'falta a seção "Objetivo"',
+      'falta a seção "Fora de escopo"',
+      'E1 aparece duas vezes em "Resultados esperados"',
+      '"Como verificar" fala de E7, que não está em "Resultados esperados"',
+      "E2 não diz como verificar",
+      'regra de negócio sem fonte: "Desconto de 10% para clientes antigos."',
+    ]);
+  });
+
+  it("recusa uma seção repetida e aceita o texto dentro de um bloco de código", () => {
+    const twice = parseExpectation("**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n\n**Fora de escopo.** b");
+    assert.deepEqual(twice.ok ? [] : twice.problems, ['a seção "Fora de escopo" aparece duas vezes']);
+    const fenced = parseExpectation("```markdown\n**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n```");
+    assert.ok(fenced.ok);
+    assert.equal(fenced.value.outOfScope, "a", "sem a cerca do bloco");
+  });
+
+  it("recusa sem itens, com seção vazia e com mais de um id num resultado", () => {
+    const empty = parseExpectation("**Objetivo.**\n\n**Resultados esperados.**\nnada\n\n**Como verificar.**\n\n**Fora de escopo.** nada");
+    assert.deepEqual(empty.ok ? [] : empty.problems, ['a seção "Objetivo" está vazia', 'nenhum item "- E1. …" em "Resultados esperados"']);
+    const merged = parseExpectation("**Objetivo.** x\n\n**Resultados esperados.**\n- E1 a E2: duas coisas.\n\n**Como verificar.**\n- E1. y\n\n**Fora de escopo.** z");
+    assert.equal(merged.ok, false);
+    assert.match(merged.ok ? "" : merged.problems[0]!, /cada item tem um id só/);
+  });
+});
