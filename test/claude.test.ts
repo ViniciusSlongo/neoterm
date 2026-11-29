@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { claudeArgs, describeToolInput, toEvents } from "../src/runner/claude.ts";
+import { claudeArgs, describeToolInput, planLimitRetryAt, toEvents } from "../src/runner/claude.ts";
 
 const cwd = "/home/x/agente/workspace";
 
@@ -47,6 +47,35 @@ describe("stream-json do Claude Code", () => {
     assert.equal(describeToolInput("Bash", { command: "npm test\nmais" }, cwd), "npm test");
     assert.equal(describeToolInput("Edit", { file_path: "/fora/b.ts" }, cwd), "/fora/b.ts");
     assert.equal(describeToolInput("WebSearch", { query: "neoterm" }, cwd), "neoterm");
+  });
+});
+
+describe("limite do plano", () => {
+  // 29/11/2026 21:10 em São Paulo (UTC-3).
+  const now = new Date("2026-11-30T00:10:20.000Z");
+
+  it("tenta de novo 1 min depois da hora que o aviso diz, no fuso dele", () => {
+    const at = (text: string) => planLimitRetryAt(text, now)?.toISOString();
+    assert.equal(at("You've hit your 5-hour limit · resets 11:30pm (America/Sao_Paulo)"), "2026-11-30T02:31:00.000Z");
+    assert.equal(at("You've hit your 5-hour limit · resets 3:30am (America/Sao_Paulo)"), "2026-11-30T06:31:00.000Z");
+    assert.equal(at("You've hit your 5-hour limit · resets 9pm (America/Sao_Paulo)"), "2026-12-01T00:01:00.000Z");
+    assert.equal(at("You've hit your limit · resets 12am (UTC)"), "2026-12-01T00:01:00.000Z");
+    assert.equal(at("You've hit your limit · resets 12:15pm (UTC)"), "2026-11-30T12:16:00.000Z");
+  });
+
+  it("sem hora no aviso, usa a janela do plano que se esgotou; sem ela, tenta de novo em 30 min", () => {
+    const usage = {
+      fiveHour: { utilization: 0.4, resetsAt: new Date("2026-11-30T03:00:00.000Z") },
+      sevenDay: { utilization: 1, resetsAt: new Date("2026-12-03T11:00:00.000Z") },
+    };
+    assert.equal(planLimitRetryAt("You've hit your weekly limit · resets Dec 3, 8am", now, usage)?.toISOString(), "2026-12-03T11:01:00.000Z");
+    assert.equal(planLimitRetryAt("Claude usage limit reached.", now, null)?.toISOString(), "2026-11-30T00:40:20.000Z");
+    assert.equal(planLimitRetryAt("You've hit your limit · resets 7:15pm (Lugar/Nenhum)", now)?.toISOString(), "2026-11-30T00:40:20.000Z");
+  });
+
+  it("outro erro não é o limite", () => {
+    assert.equal(planLimitRetryAt("o motor parou no meio desta execução", now), undefined);
+    assert.equal(planLimitRetryAt("API Error: 500 Internal Server Error", now), undefined);
   });
 });
 

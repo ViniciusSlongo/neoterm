@@ -1,4 +1,4 @@
-import { askAgent } from "./agents/ask.ts";
+import { Consults } from "./agents/ask.ts";
 import { deliver } from "./agents/deliver.ts";
 import { chatWithAgent } from "./agents/chat.ts";
 import type { Core } from "./core.ts";
@@ -20,6 +20,7 @@ export class Neoterm {
   readonly core: Core;
   readonly hub: McpHub;
   readonly groups: GroupEngine;
+  readonly consults: Consults;
   readonly routines: RoutineRunner;
   readonly scheduler: Scheduler;
   readonly idle: IdleWatch;
@@ -35,18 +36,19 @@ export class Neoterm {
         db,
         bus,
         now,
-        ask: (caller, to, question) =>
-          askAgent(this.core, caller, to, question, {
-            ...(options.askWaitMs !== undefined ? { waitMs: options.askWaitMs } : {}),
-            deliver: (delivery) => deliver(this.core, this.groups, delivery),
-          }),
+        ask: (caller, to, question) => this.consults.ask(caller, to, question),
       }),
     );
     const engine = new TurnEngine({ db, bus, hub: this.hub, mcpUrl: () => this.#mcpUrl });
     this.core = { db, bus, engine, now };
     this.groups = new GroupEngine(this.core);
+    this.consults = new Consults(this.core, {
+      deliver: (delivery) => deliver(this.core, this.groups, delivery),
+      planUsage: () => this.#planUsage,
+      ...(options.askWaitMs !== undefined ? { waitMs: options.askWaitMs } : {}),
+    });
     this.routines = new RoutineRunner(this.core, this.groups);
-    this.scheduler = new Scheduler(this.core, this.routines);
+    this.scheduler = new Scheduler(this.core, this.routines, this.consults);
     this.idle = new IdleWatch(this.core, options.idleMs !== undefined ? { idleMs: options.idleMs } : {});
     bus.subscribe((event) => {
       if (event.type === "plan_usage") this.#planUsage = event.usage;
@@ -60,11 +62,13 @@ export class Neoterm {
 
   async start(): Promise<void> {
     await closeInterruptedWork(this.core);
+    await this.consults.recover();
     this.scheduler.start();
     this.idle.start();
   }
 
   stop(): void {
+    this.consults.stop();
     this.scheduler.stop();
     this.idle.stop();
   }

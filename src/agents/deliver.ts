@@ -1,3 +1,4 @@
+import type { BatchItem } from "drizzle-orm/batch";
 import { agentKey, type Core } from "../core.ts";
 import { messages } from "../db/schema.ts";
 import type { Scope } from "../events.ts";
@@ -37,6 +38,11 @@ export type Delivery = {
   call: { title: string; text: string };
   /** Continua um turno que só lia e avisava: o turno de entrega também só avisa. */
   readOnly?: boolean;
+  /**
+   * Vai no mesmo lote da nota (a marca de que ela foi entregue): as duas ficam juntas ou nenhuma, e
+   * uma queda do motor não duplica a nota.
+   */
+  withNote?: BatchItem<"sqlite">;
 };
 
 export async function deliver(core: Core, groups: GroupEngine, delivery: Delivery): Promise<TurnOutcome | undefined> {
@@ -44,13 +50,15 @@ export async function deliver(core: Core, groups: GroupEngine, delivery: Deliver
   const conversation = await conversationById(db, delivery.conversationId);
   if (!conversation || conversation.archivedAt) return undefined;
   const writeNote = async (agentId: string | null, scope: Scope): Promise<void> => {
-    await db.insert(messages).values({
+    const note = db.insert(messages).values({
       conversationId: conversation.id,
       author: "system",
       agentId,
       text: delivery.note.text,
       meta: { notice: "delivery", delivery: { from: delivery.from, title: delivery.note.title } },
     });
+    if (delivery.withNote) await db.batch([note, delivery.withNote]);
+    else await note;
     bus.changed("messages", scope);
   };
 

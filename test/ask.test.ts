@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
-const { messages, routines } = await import("../src/db/schema.ts");
+const { consults, messages, routines } = await import("../src/db/schema.ts");
 const { eq } = await import("drizzle-orm");
 const { raiseAttention, resolveGroupAttention } = await import("../src/attention.ts");
 const { ASK_WAIT_MS } = await import("../src/agents/ask.ts");
@@ -68,20 +68,44 @@ describe("um agente consulta outro (ask_agent)", () => {
     setScript({});
   });
 
-  it("recusa na hora quem está pausado ou ocupado, sem travar esperando", async () => {
+  it("recusa na hora quem está pausado", async () => {
     await t.api("/agents/caio/pause", { body: {} });
     const paused = await t.neoterm.chat("ana", ask("caio", "tudo certo?"));
-    assert.match(paused.text, /caio está pausado/);
+    assert.match(paused.text, /Não deu: caio está pausado\./);
     await t.api("/agents/caio/resume", { body: {} });
+  });
 
-    setScript({ duda: "!dormir 1500\nterminei" });
+  it("com o consultado ocupado, a pergunta entra na fila e a chamada volta na hora; a resposta chega depois e acorda quem perguntou", async () => {
+    setScript({ duda: ["!dormir 1500\nterminei", "vi a coisa"], ana: [ask("duda", "pode ver uma coisa?"), "obrigada"] });
     const busy = t.neoterm.chat("duda", "trabalha um pouco");
     await waitFor(() => t.neoterm.core.engine.running.includes("duda"));
     const started = Date.now();
-    const refused = await t.neoterm.chat("ana", ask("duda", "pode ver uma coisa?"));
-    assert.match(refused.text, /duda está ocupado agora/);
-    assert.ok(Date.now() - started < 1500, "recusou sem esperar o turno do outro");
+    const queued = await t.neoterm.chat("ana", "pergunta à duda");
+    assert.ok(Date.now() - started < 1500, "voltou sem esperar o turno da duda");
+    assert.match(
+      queued.text,
+      /\[ask_agent\] Na fila: duda está ocupado agora, e sua pergunta entrou na fila dele\. Ela vai para ele quando ele ficar livre; a resposta chega nesta conversa e você vai ser acordado para continuar; não pergunte de novo\./,
+    );
+    const [row] = await t.db.select().from(consults).where(eq(consults.question, "pode ver uma coisa?"));
+    assert.equal(row?.status, "queued");
     await busy;
+    // Livre, a duda responde na conversa dela, depois do turno em que estava.
+    await waitFor(async () => (await messagesOf("duda")).at(-1)?.text === "vi a coisa");
+    assert.deepEqual(
+      (await messagesOf("duda")).slice(-3).map((message) => [message.text, message.meta.fromAgent ?? null]),
+      [
+        ["terminei", null],
+        ["pode ver uma coisa?", "ana"],
+        ["vi a coisa", null],
+      ],
+    );
+    // A resposta entra na conversa da ana e a acorda.
+    const delivered = await waitFor(async () => (await messagesOf("ana")).find((message) => message.meta.delivery?.from === "duda"));
+    assert.equal(delivered.text, "ana perguntou a duda: pode ver uma coisa?\n\nduda respondeu:\n\nvi a coisa");
+    await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "obrigada");
+    assert.match(lastCall("ana").prompt, /^\[Resposta de duda à sua consulta pelo ask_agent\]\n\nVocê perguntou: pode ver uma coisa\?\n\nduda respondeu:\n\nvi a coisa\n\n/);
+    const [done] = await t.db.select().from(consults).where(eq(consults.question, "pode ver uma coisa?"));
+    assert.deepEqual([done?.status, done?.delivery], ["answered", "done"]);
     setScript({});
   });
 
@@ -103,7 +127,7 @@ describe("um agente consulta outro (ask_agent)", () => {
     const outcome = await t.neoterm.chat("ana", ask("bia", "foi rápido?"));
     assert.match(outcome.text, /\[ask_agent\] bia respondeu:\n\nresposta rápida/);
     await new Promise((resolve) => setTimeout(resolve, 600));
-    assert.ok(!(await messagesOf("ana")).some((message) => message.meta.delivery), "nada para entregar depois");
+    assert.ok(!(await messagesOf("ana")).some((message) => message.meta.delivery?.from === "bia"), "nada para entregar depois");
     setScript({});
   });
 

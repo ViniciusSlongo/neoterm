@@ -152,15 +152,20 @@ describe("um turno de grupo não segura uma vez esperando a outra", () => {
     setScript({});
   });
 
-  it("ask_agent para quem está ocupado em outro lugar recusa na hora", async () => {
-    setScript({ beto: "!dormir 2000\nterminei", rita: ask("beto", "tem um minuto?") });
+  it("ask_agent para quem está ocupado em outro lugar volta na hora com a pergunta na fila; a resposta chega no grupo", async () => {
+    setScript({ beto: ["!dormir 2000\nterminei", "tenho um minuto"], rita: [ask("beto", "tem um minuto?"), "rita leu a resposta"] });
     const busy = t.neoterm.chat("beto", "trabalha um pouco");
     await waitFor(() => t.neoterm.core.engine.running.includes("beto"));
     const started = Date.now();
     await t.api("/groups/obra/messages", { body: { text: "@rita pergunta ao beto" } });
-    await waitFor(async () => (await groupMessages()).find((message) => message.agent === "rita" && message.text.includes("beto está ocupado agora")));
-    assert.ok(Date.now() - started < 1800, "recusou sem esperar o turno do beto");
+    await waitFor(async () => (await groupMessages()).find((message) => message.agent === "rita" && message.text.includes("Na fila: beto está ocupado agora")));
+    assert.ok(Date.now() - started < 1800, "voltou sem esperar o turno do beto");
     await busy;
+    // Livre, o beto responde; a nota entra no grupo e a rita é acordada lá.
+    await waitFor(async () => (await groupMessages()).at(-1)?.text === "rita leu a resposta");
+    const tail = (await groupMessages()).slice(-2);
+    assert.equal(tail[0]?.author, "system");
+    assert.equal(tail[0]?.text, "rita perguntou a beto: tem um minuto?\n\nbeto respondeu:\n\ntenho um minuto");
     await settle();
     setScript({});
   });

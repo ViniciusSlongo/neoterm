@@ -1,4 +1,5 @@
-import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /*
  * O banco (SQLite, um arquivo em ~/.neoterm/neoterm.db) guarda o que o sistema registra:
@@ -55,6 +56,17 @@ export type RunTrigger = "chat" | "routine" | "followup" | "group" | "agent";
 export type RunStatus = "running" | "succeeded" | "failed" | "skipped";
 export type RoutineMode = "act" | "notify";
 export type FollowupStatus = "scheduled" | "running" | "done" | "skipped" | "cancelled";
+/**
+ * Uma consulta entre agentes (ask_agent): na fila, rodando, e como terminou. `interrupted`: o motor
+ * parou no meio; `cancelled`: quem perguntou saiu de cena antes de ela rodar.
+ */
+export type ConsultStatus = "queued" | "running" | "answered" | "failed" | "interrupted" | "cancelled";
+/**
+ * O que falta para quem perguntou saber o resultado: `none` (ainda não terminou), `owed` (terminou
+ * depois que a chamada voltou: a nota é devida) ou `done` (voltou na chamada, a nota foi gravada, ou
+ * não há a quem entregar).
+ */
+export type ConsultDelivery = "none" | "owed" | "done";
 /** `idle_services`: um agente parado há um tempo com serviços que ele deixou rodando. */
 export type AttentionKind = "access" | "routine_failed" | "routine_disabled" | "group_waiting" | "group_stopped" | "idle_services";
 
@@ -228,6 +240,57 @@ export const messages = sqliteTable(
     createdAt: createdAt(),
   },
   (table) => [index("messages_conversation_idx").on(table.conversationId, table.createdAt)],
+);
+
+/**
+ * A fila das consultas entre agentes (src/agents/consults.ts). Cada pergunta é uma linha, da chegada
+ * até a entrega: um reinício do motor não perde a que estava na fila nem a resposta que faltava
+ * entregar. Os nomes ficam como eram na hora da pergunta, para os textos.
+ */
+export const consults = sqliteTable(
+  "consults",
+  {
+    id: id(),
+    fromAgentId: text("from_agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    fromSlug: text("from_slug").notNull(),
+    toAgentId: text("to_agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    toSlug: text("to_slug").notNull(),
+    /** Onde a resposta é entregue: a conversa em que quem perguntou estava (a direta ou a de um grupo). */
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    /** Quem perguntou estava num turno que só avisa: o turno que o acorda também só avisa. */
+    readOnly: flag("read_only").notNull().default(false),
+    question: text("question").notNull(),
+    /** A pergunta sem espaços nas pontas, em sha256: a mesma pergunta não entra duas vezes. */
+    questionHash: text("question_hash").notNull(),
+    status: text("status").$type<ConsultStatus>().notNull().default("queued"),
+    /** A chamada de quem perguntou ainda espera a resposta (só quem achou o consultado livre). */
+    awaiting: flag("awaiting").notNull().default(false),
+    delivery: text("delivery").$type<ConsultDelivery>().notNull().default("none"),
+    answer: text("answer"),
+    error: text("error"),
+    /** Parou no limite do plano: volta a rodar só depois disto. */
+    notBefore: at("not_before"),
+    /** A pergunta já gravada na conversa do consultado: numa nova tentativa, não grava de novo. */
+    questionMessageId: text("question_message_id"),
+    runId: text("run_id").references(() => runs.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    startedAt: at("started_at"),
+    finishedAt: at("finished_at"),
+  },
+  (table) => [
+    index("consults_target_idx").on(table.toAgentId, table.status, table.createdAt),
+    index("consults_asker_idx").on(table.fromAgentId, table.status),
+    index("consults_delivery_idx").on(table.delivery),
+    uniqueIndex("consults_pending_unique")
+      .on(table.fromAgentId, table.toAgentId, table.questionHash)
+      .where(sql`status in ('queued', 'running')`),
+  ],
 );
 
 /** O que precisa da pessoa: um acesso pedido, uma rotina com problema, um grupo esperando. */

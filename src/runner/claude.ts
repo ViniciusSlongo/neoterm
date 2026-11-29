@@ -60,6 +60,52 @@ export type PlanUsage = {
   sevenDay?: { utilization: number; resetsAt: Date };
 };
 
+/** O aviso com que o Claude Code encerra um turno quando o plano chega ao limite. */
+const PLAN_LIMIT = /hit your .*limit|usage limit reached/i;
+/** "resets 11:30pm (America/Sao_Paulo)": a hora em que a janela volta, no fuso da pessoa. */
+const RESETS_AT = /resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)/i;
+/** Uma folga depois da renovação, para não chegar antes dela. */
+const AFTER_RESET_MS = 60_000;
+/** Sem saber quando renova: tenta de novo daqui a pouco, sem gastar nada até lá. */
+const UNKNOWN_RESET_RETRY_MS = 30 * 60_000;
+
+/**
+ * Quando tentar de novo um turno que parou no limite do plano; undefined se o erro não é o limite.
+ * O horário vem do próprio aviso ("You've hit your 5-hour limit · resets 11:30pm
+ * (America/Sao_Paulo)"); sem ele, da janela do uso que se esgotou; sem os dois, daqui a 30 min.
+ */
+export function planLimitRetryAt(error: string, now: Date, usage?: PlanUsage | null): Date | undefined {
+  if (!PLAN_LIMIT.test(error)) return undefined;
+  const stated = resetFromMessage(error, now);
+  if (stated) return new Date(stated.getTime() + AFTER_RESET_MS);
+  const exhausted = [usage?.fiveHour, usage?.sevenDay]
+    .filter((window) => window !== undefined && window.utilization >= 1 && window.resetsAt > now)
+    .map((window) => window!.resetsAt.getTime());
+  if (exhausted.length > 0) return new Date(Math.max(...exhausted) + AFTER_RESET_MS);
+  return new Date(now.getTime() + UNKNOWN_RESET_RETRY_MS);
+}
+
+/** A próxima vez em que o relógio do fuso marca a hora do aviso (dentro de 24 h). */
+function resetFromMessage(error: string, now: Date): Date | undefined {
+  const match = RESETS_AT.exec(error);
+  if (!match) return undefined;
+  const hour12 = Number(match[1]);
+  const minute = Number(match[2] ?? 0);
+  if (hour12 < 1 || hour12 > 12 || minute > 59) return undefined;
+  const hour = (hour12 % 12) + (match[3]!.toLowerCase() === "pm" ? 12 : 0);
+  let wall: { hour: number; minute: number };
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: match[4]!.trim(), hour: "numeric", minute: "numeric", hourCycle: "h23" }).formatToParts(now);
+    const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+    wall = { hour: part("hour"), minute: part("minute") };
+  } catch {
+    return undefined;
+  }
+  const minutes = (hour * 60 + minute - (wall.hour * 60 + wall.minute) + 24 * 60) % (24 * 60);
+  const startOfMinute = now.getTime() - (now.getTime() % 60_000);
+  return new Date(startOfMinute + minutes * 60_000);
+}
+
 export type ClaudeEvent =
   | { type: "init"; sessionId: string; model: string }
   /** `parent`: veio de um subagente (a ferramenta Agent que o lançou), não do agente. */
