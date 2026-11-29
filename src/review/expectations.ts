@@ -68,7 +68,8 @@ export async function reviseExpectation(
     .insert(expectationVersions)
     .values({
       number: expectation.number,
-      version: sql`(select coalesce(max(${expectationVersions.version}), 0) + 1 from ${expectationVersions} where ${expectationVersions.number} = ${expectation.number})`,
+      // A versão seguinte à que foi lida: se outra mudança gravou antes, a chave (número, versão) recusa.
+      version: current.version + 1,
       text: input.text.trim(),
       items,
       changeWhat: change.what,
@@ -78,7 +79,8 @@ export async function reviseExpectation(
     .returning()
     .catch((error: unknown) => {
       // Duas mudanças ao mesmo tempo: a chave (número, versão) deixa passar uma.
-      if (/UNIQUE|PRIMARY KEY/i.test(String(error))) throw new ExpectationRefused(`a expectativa ${expectation.number} mudou enquanto você escrevia; leia com get_expectation e refaça`);
+      // O driver embrulha o erro do SQLite: a causa diz que a chave já existe.
+      if (/UNIQUE constraint failed/i.test(String((error as { cause?: unknown }).cause ?? error))) throw new ExpectationRefused(`a expectativa ${expectation.number} mudou enquanto você escrevia; leia com get_expectation e refaça`);
       throw error;
     });
   if (!version) throw new Error("não consegui gravar a versão nova");

@@ -4,6 +4,8 @@ import { after, before, describe, it } from "node:test";
 import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm } from "./harness.ts";
 
 const { expectations, expectationVersions } = await import("../src/db/schema.ts");
+const { reviseExpectation, ExpectationRefused } = await import("../src/review/expectations.ts");
+const { ensureAgentRow } = await import("../src/store/conversations.ts");
 const { neotermTools } = await import("../src/mcp/tools.ts");
 const { eq } = await import("drizzle-orm");
 
@@ -167,6 +169,23 @@ describe("o registro da expectativa", () => {
     assert.match(named("get_expectation").description, /histórico das mudanças/);
     const system = fakeCalls().filter((entry) => entry.agent === "ana").at(-1)!.system;
     assert.match(system, /- register_expectation, revise_expectation e get_expectation: a expectativa de cada tarefa que vai terminar em commit/);
+  });
+
+  it("duas mudanças ao mesmo tempo: uma passa, a outra é recusada para ler de novo", async () => {
+    const created = await use("ana", "register_expectation", { title: "corrida", folder: project, text: TEXT_V1 });
+    const number = Number(/Expectativa (\d+)/.exec(created)![1]);
+    const ana = await ensureAgentRow(t.db, "ana");
+    const change = (text: string, what: string) => reviseExpectation(t.db, { agentId: ana.id, number, text, what, why: "teste", by: "a pessoa" });
+    const results = await Promise.allSettled([
+      change(TEXT_V1.replace("A exportação em CSV.", "A exportação em CSV e em PDF."), "fora de escopo maior"),
+      change(TEXT_V1.replace("A exportação em CSV.", "Nada de exportação."), "fora de escopo outro"),
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+    const refused = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+    assert.ok(refused.reason instanceof ExpectationRefused);
+    assert.equal(refused.reason.message, `a expectativa ${number} mudou enquanto você escrevia; leia com get_expectation e refaça`);
+    const versions = await t.db.select().from(expectationVersions).where(eq(expectationVersions.number, number));
+    assert.equal(versions.length, 2);
   });
 
   it("a migration só cria as duas tabelas e o índice delas", () => {

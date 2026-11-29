@@ -32,8 +32,15 @@ const SECTIONS: Record<string, Section> = {
 };
 
 const SECTION_LINE = /^\s*(?:#{1,6}\s*(?:\*\*)?|\*\*)\s*(objetivo|resultados esperados|como verificar|fora de escopo|regras de neg[oó]cio)\s*[.:]?\s*(?:\*\*)?\s*[.:]?\s*(.*)$/i;
-/** Outro título ("## Expectativa: …", "**Mudanças.**"): encerra a seção anterior. */
-const OTHER_HEADER = /^\s*(?:#{1,6}\s|\*\*[^*]+\*\*)/;
+/**
+ * Outro título, sem recuo e fora de bloco de código ("## Expectativa: …", ou um "**Mudanças.**"
+ * sozinho na linha): encerra a seção anterior. Uma linha que só começa em negrito é texto.
+ */
+const OTHER_HEADER = /^(?:#{1,6}\s|\*\*[^*]+\*\*\s*[.:]?\s*$)/;
+/** A fonte de uma regra, "(fonte: …)", ou a pergunta que ainda espera a pessoa, "pendente: …". */
+const SOURCED = /fonte\s*:|pendente\s*:/i;
+/** A seção de regras que diz que não há nenhuma. */
+const NO_RULES = /^(nenhuma|não há|n\/a|sem regras?)\b/i;
 const ITEM_LINE = /^[-*]\s+(?:\*\*)?\s*(E\d+(?:\s*(?:,|\be\b|\ba\b|até|-|–|—)\s*E\d+)*)\s*(?:\*\*)?\s*[.:)]\s*(?:\*\*)?\s*(.*)$/i;
 const BULLET = /^[-*]\s+/;
 
@@ -41,8 +48,11 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
   const sections = new Map<Section, string[]>();
   const problems: string[] = [];
   let current: Section | undefined;
+  let fenced = false;
   for (const line of unfence(text.replace(/\r\n?/g, "\n")).split("\n")) {
-    const header = SECTION_LINE.exec(line);
+    // Dentro de um bloco de código (um comando em "Como verificar"), nada é título.
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    const header = fenced ? null : SECTION_LINE.exec(line);
     if (header) {
       current = SECTIONS[normalize(header[1]!)];
       if (current) {
@@ -52,7 +62,7 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
         continue;
       }
     }
-    if (OTHER_HEADER.test(line)) {
+    if (!fenced && OTHER_HEADER.test(line)) {
       current = undefined;
       continue;
     }
@@ -101,8 +111,8 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
     for (const item of items) if (!item.verify && !item.pending) problems.push(`${item.id} não diz como verificar`);
   }
 
-  for (const rule of bullets(sections.get("rules") ?? [])) {
-    if (!/fonte|pendente/i.test(rule)) problems.push(`regra de negócio sem fonte: "${shorten(rule, 80)}"`);
+  for (const rule of rules(sections.get("rules") ?? [])) {
+    if (!SOURCED.test(rule) && !NO_RULES.test(rule)) problems.push(`regra de negócio sem fonte: "${shorten(rule, 80)}"`);
   }
 
   if (problems.length > 0) return { ok: false, problems };
@@ -156,12 +166,27 @@ function idsOf(spec: string): string[] {
   return [...new Set(ids)];
 }
 
-/** As regras: cada marcador com as linhas recuadas que o continuam. */
-function bullets(lines: readonly string[]): string[] {
+/**
+ * As regras: cada marcador com as linhas que o continuam. Texto solto antes do primeiro marcador
+ * (na linha do título, por exemplo) também é uma regra, e também precisa da fonte.
+ */
+function rules(lines: readonly string[]): string[] {
   const found: string[] = [];
+  let open = false;
   for (const line of lines) {
-    if (!/^\s/.test(line) && BULLET.test(line)) found.push(line.replace(BULLET, "").trim());
-    else if (found.length > 0 && line.trim()) found[found.length - 1] += ` ${line.trim()}`;
+    if (!line.trim()) {
+      open = false;
+      continue;
+    }
+    if (!/^\s/.test(line) && BULLET.test(line)) {
+      found.push(line.replace(BULLET, "").trim());
+      open = true;
+    } else if (open || (found.length > 0 && /^\s/.test(line))) {
+      found[found.length - 1] += ` ${line.trim()}`;
+    } else {
+      found.push(line.trim());
+      open = true;
+    }
   }
   return found;
 }

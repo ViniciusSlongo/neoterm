@@ -98,6 +98,36 @@ O relatório sai em PDF.
     ]);
   });
 
+  it("a regra precisa de \"fonte:\" ou \"pendente:\"; a palavra solta não basta", () => {
+    const base = "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n\n";
+    const loose = parseExpectation(`${base}**Regras de negócio.**\n- Pedido pendente não entra no faturamento.\n- O IR é retido na fonte acima de R$ 10 mil.\n`);
+    assert.deepEqual(loose.ok ? [] : loose.problems, [
+      'regra de negócio sem fonte: "Pedido pendente não entra no faturamento."',
+      'regra de negócio sem fonte: "O IR é retido na fonte acima de R$ 10 mil."',
+    ]);
+    // Na linha do título também é regra; "Nenhuma" diz que não há.
+    const inline = parseExpectation(`${base}**Regras de negócio.** Desconto de 10% para clientes antigos.\n`);
+    assert.deepEqual(inline.ok ? [] : inline.problems, ['regra de negócio sem fonte: "Desconto de 10% para clientes antigos."']);
+    assert.ok(parseExpectation(`${base}**Regras de negócio.** Nenhuma.\n`).ok);
+    // Uma linha que só começa em negrito não encerra a seção: a regra depois dela é conferida.
+    const bold = parseExpectation(`${base}**Regras de negócio.**\n**Atenção:** valem só para o Brasil.\n- Desconto de 10% para clientes antigos.\n`);
+    assert.equal(bold.ok, false);
+  });
+
+  it("um comentário num bloco de código não é título", () => {
+    const parsed = parseExpectation(
+      "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n- E2. w\n\n**Como verificar.**\n- E1. rodar:\n  ```sh\n  # cria o banco\n  npm run db\n  ```\n- E2. rodar o outro.\n\n**Fora de escopo.** a",
+    );
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.problems.join("; "));
+    assert.equal(parsed.value.items[1]!.verify, "rodar o outro.");
+    // O bloco sem recuo, com o comentário no começo da linha.
+    const flush = parseExpectation(
+      "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n- E2. w\n\n**Como verificar.**\n- E1. rodar:\n```sh\n# cria o banco\nnpm run db\n```\n- E2. rodar o outro.\n\n**Fora de escopo.** a",
+    );
+    assert.ok(flush.ok, flush.ok ? "" : flush.problems.join("; "));
+    assert.match(flush.value.items[0]!.verify!, /# cria o banco/);
+  });
+
   it("recusa uma seção repetida e aceita o texto dentro de um bloco de código", () => {
     const twice = parseExpectation("**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n\n**Fora de escopo.** b");
     assert.deepEqual(twice.ok ? [] : twice.problems, ['a seção "Fora de escopo" aparece duas vezes']);
