@@ -46,7 +46,8 @@ const NO_RULES = /^(nenhuma|n[ãa]o h[áa]|n\/a|sem regras?)(\s+regras?(\s+de\s+
  * ("… (pendente: dias úteis ou corridos?)"). Citar a marca no meio do texto não conta.
  */
 const PENDING = /^[\s`*_"']*pendente\s*:|\(\s*pendente\s*:[^)]*\)\s*\.?\s*$/i;
-const FENCE = /^\s*```/;
+/** Uma linha de cerca de código: três crases ou mais, e a linguagem depois (sem crase). */
+const FENCE_LINE = /^\s*(`{3,})([^`]*)$/;
 const ITEM_LINE = /^[-*]\s+(?:\*\*)?\s*(E\d+(?:\s*(?:,|\be\b|\ba\b|até|-|–|—)\s*E\d+)*)\s*(?:\*\*)?\s*[.:)]\s*(?:\*\*)?\s*(.*)$/i;
 const BULLET = /^[-*]\s+/;
 
@@ -54,10 +55,11 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
   const sections = new Map<Section, string[]>();
   const problems: string[] = [];
   let current: Section | undefined;
-  let fenced = false;
-  for (const line of unwrap(unfence(text.replace(/\r\n?/g, "\n")).split("\n"))) {
-    // Dentro de um bloco de código numa seção (um comando em "Como verificar"), nada é título.
-    if (current && FENCE.test(line)) fenced = !fenced;
+  const fences = new Fences();
+  for (const line of unwrap(text.replace(/\r\n?/g, "\n").split("\n"))) {
+    // Dentro de um bloco de código (um comando em "Como verificar"), e na própria cerca, nada é título.
+    const inside = fences.inside;
+    const fenced = fences.see(line) || inside;
     const header = fenced ? null : SECTION_LINE.exec(line);
     if (header) {
       current = SECTIONS[normalize(header[1]!)];
@@ -129,23 +131,62 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
   };
 }
 
-/** O texto inteiro dentro de um bloco de código (o agente copiou o modelo da skill): sem a cerca. */
-function unfence(text: string): string {
-  const fenced = /^\s*```[\w-]*[ \t]*\n([\s\S]*?)\n```\s*$/.exec(text);
-  return fenced ? fenced[1]! : text;
+function fenceOf(line: string): { size: number; info: string } | undefined {
+  const match = FENCE_LINE.exec(line);
+  return match ? { size: match[1]!.length, info: match[2]!.trim() } : undefined;
 }
 
 /**
- * A cerca aberta antes da primeira seção (uma frase antes do bloco, por exemplo) embrulha o texto:
- * ela e a última cerca sem linguagem, depois das seções, saem. As cercas entre elas são blocos.
+ * Os blocos de código, como o Markdown os lê: um bloco fecha numa cerca sem linguagem, do mesmo
+ * tamanho ou maior que a que o abriu; uma cerca menor, ou com linguagem, dentro dele é texto.
+ */
+class Fences {
+  #open: number | undefined;
+
+  get inside(): boolean {
+    return this.#open !== undefined;
+  }
+
+  /** Se a linha é uma cerca que abre ou fecha um bloco. */
+  see(line: string): boolean {
+    const fence = fenceOf(line);
+    if (!fence) return false;
+    if (this.#open === undefined) {
+      this.#open = fence.size;
+      return true;
+    }
+    if (!fence.info && fence.size >= this.#open) {
+      this.#open = undefined;
+      return true;
+    }
+    return false;
+  }
+}
+
+/**
+ * O texto embrulhado num bloco de código (o agente copiou o modelo da skill, com ou sem uma frase
+ * antes): a cerca aberta antes da primeira seção que só fecha depois dela é o embrulho, e sai junto
+ * com a que a fecha (a última cerca sem linguagem, do mesmo tamanho ou maior). Um bloco que abre e
+ * fecha antes das seções é só um bloco.
  */
 function unwrap(lines: string[]): string[] {
   const first = lines.findIndex((line) => SECTION_LINE.test(line));
-  const opener = lines.findIndex((line) => FENCE.test(line));
-  if (first < 0 || opener < 0 || opener > first) return lines;
-  const closer = lines.findLastIndex((line) => /^\s*```\s*$/.test(line));
-  if (closer < first) return lines;
-  return lines.filter((_, index) => index !== opener && index !== closer);
+  if (first < 0) return lines;
+  let open: { index: number; size: number } | undefined;
+  for (let index = 0; index < first; index++) {
+    const fence = fenceOf(lines[index]!);
+    if (!fence) continue;
+    if (!open) open = { index, size: fence.size };
+    else if (!fence.info && fence.size >= open.size) open = undefined;
+  }
+  if (!open) return lines;
+  const wrapper = open;
+  const closer = lines.findLastIndex((line, index) => {
+    const fence = index > first ? fenceOf(line) : undefined;
+    return fence !== undefined && !fence.info && fence.size >= wrapper.size;
+  });
+  if (closer < 0) return lines;
+  return lines.filter((_, index) => index !== wrapper.index && index !== closer);
 }
 
 /** "E1 a E3", "E1, E2 e E4": os ids juntos, para as respostas. */
@@ -193,14 +234,11 @@ function idsOf(spec: string): string[] {
 function rules(lines: readonly string[]): string[] {
   const found: string[] = [];
   let open = false;
-  let fenced = false;
+  const fences = new Fences();
   for (const line of lines) {
     // Um bloco de código nas regras é exemplo, não regra.
-    if (FENCE.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
+    const inside = fences.inside;
+    if (fences.see(line) || inside) continue;
     if (!line.trim()) {
       open = false;
       continue;

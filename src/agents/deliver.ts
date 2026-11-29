@@ -39,6 +39,11 @@ export type Delivery = {
   /** Continua um turno que só lia e avisava: o turno de entrega também só avisa. */
   readOnly?: boolean;
   /**
+   * A nota é só um resumo (o veredito de uma revisão): no grupo, o chamado leva também o texto dele,
+   * que as mensagens novas não trazem. Sem isto, o chamado só aponta para a nota.
+   */
+  noteIsSummary?: boolean;
+  /**
    * Vai no mesmo lote da nota (a marca de que ela foi entregue): as duas ficam juntas ou nenhuma, e
    * uma queda do motor não duplica a nota.
    */
@@ -67,7 +72,10 @@ export async function deliver(core: Core, groups: GroupEngine, delivery: Deliver
     if (!group) return undefined;
     // A nota é do grupo, sem dono: entra no que todos leem, inclusive quem perguntou.
     const scope: Scope = { kind: "group", slug: group.slug };
-    return groups.wake(group, delivery.slug, `[${delivery.call.title}]\nEstá nas mensagens novas acima. Continue o que dependia disso e responda no grupo.`, {
+    const call = delivery.noteIsSummary
+      ? `[${delivery.call.title}]\n\n${delivery.call.text}\n\nResponda no grupo.`
+      : `[${delivery.call.title}]\nEstá nas mensagens novas acima. Continue o que dependia disso e responda no grupo.`;
+    return groups.wake(group, delivery.slug, call, {
       delivery: { agentId: delivery.agentId, note: () => writeNote(null, scope) },
       ...(delivery.readOnly ? { readOnly: true } : {}),
     });

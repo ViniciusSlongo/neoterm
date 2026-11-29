@@ -178,7 +178,7 @@ export class Reviews {
     if (!created) throw new Error("não consegui pedir a revisão");
     const ahead = await this.#ahead(created);
     this.#kick();
-    const later = ahead > 0 ? ` ${ahead === 1 ? "Há 1 revisão" : `Há ${ahead} revisões`} na frente; ela começa quando uma terminar.` : "";
+    const later = ahead === 1 ? " Há 1 revisão na frente; a sua começa quando ela terminar." : ahead > 1 ? ` Há ${ahead} revisões na frente; a sua começa quando ${ahead} delas terminarem.` : "";
     return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}`;
   }
 
@@ -421,7 +421,8 @@ export class Reviews {
       })
       .where(and(this.#key(round), eq(reviewRounds.status, "running")))
       .returning();
-    if (done) await this.#deliverRound(done);
+    // A entrega acorda o autor, e o turno dele pode ser longo: a vaga da revisão não espera por ele.
+    if (done) void this.#deliverRound(done);
   }
 
   /** A nota e a marca de entregue vão juntas; se a entrega falhar, fica devida para o próximo início. */
@@ -455,13 +456,11 @@ export class Reviews {
     const history = versions
       .filter((entry) => entry.version > 1 && entry.version <= version.version)
       .map((entry) => `- versão ${entry.version} (${describeWhen(entry.createdAt, settings.timezone, now)}): ${entry.changeWhat} Por quê: ${entry.changeWhy} Quem pediu: ${entry.changeBy}`);
-    const [previous] =
-      round.round > 1
-        ? await db
-            .select()
-            .from(reviewRounds)
-            .where(and(eq(reviewRounds.reviewNumber, review.number), eq(reviewRounds.round, round.round - 1)))
-        : [];
+    const earlier = round.round > 1 ? await db.select().from(reviewRounds).where(eq(reviewRounds.reviewNumber, review.number)) : [];
+    const before = earlier.filter((entry) => entry.round < round.round).sort((a, b) => b.round - a.round);
+    // O último veredito que existe: uma rodada que falhou no meio não apaga o anterior.
+    const previous = before.find((entry) => entry.verdict);
+    const failedSince = before.filter((entry) => !entry.verdict && (!previous || entry.round > previous.round));
     const lines = [
       `Pedido de revisão, rodada ${round.round} (revisão ${review.number} da expectativa ${expectation.number}: ${expectation.title}).`,
       "",
@@ -482,13 +481,16 @@ export class Reviews {
       round.tested,
     ];
     if (round.round > 1) {
-      lines.push(
-        "",
-        previous?.verdict
-          ? `O veredito da rodada ${round.round - 1}, para conferir primeiro (os bloqueantes resolvidos vão em "anteriores"; achado aberto mantém o id; achado novo ganha o próximo número):`
-          : `A rodada ${round.round - 1} terminou sem veredito${previous?.error ? ` (${previous.error})` : ""}.`,
-        ...(previous?.verdict ? ["```json hw-veredito", JSON.stringify(previous.verdict, null, 2), "```"] : []),
-      );
+      lines.push("");
+      for (const failed of failedSince.reverse()) lines.push(`A rodada ${failed.round} terminou sem veredito${failed.error ? ` (${failed.error})` : ""}.`);
+      if (previous?.verdict) {
+        lines.push(
+          `O veredito da rodada ${previous.round}, para conferir primeiro (os bloqueantes resolvidos vão em "anteriores"; achado aberto mantém o id; achado novo ganha o próximo número):`,
+          "```json hw-veredito",
+          JSON.stringify(previous.verdict, null, 2),
+          "```",
+        );
+      }
     }
     lines.push("", `Termine com o bloco json hw-veredito, com "rodada": ${round.round}, "commit": "${round.commit}" e o resultado de cada item da expectativa (${version.items.map((item) => item.id).join(", ")}).`);
     return lines.join("\n");
@@ -542,6 +544,7 @@ export function roundDelivery(review: Review, expectation: Expectation, round: R
       title: `Veredito da revisão ${review.number}, rodada ${round.round}: ${outcome}`,
       text: [round.output ? `A resposta do revisor:\n\n${round.output}` : `A revisão não terminou: ${round.error ?? "motivo desconhecido"}.`, "", next].join("\n"),
     },
+    noteIsSummary: true,
     ...(round.readOnly ? { readOnly: true } : {}),
   };
 }

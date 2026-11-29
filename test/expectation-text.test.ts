@@ -160,6 +160,19 @@ O relatório sai em PDF.
     assert.equal(wrapped.value.outOfScope, "a");
   });
 
+  it("o embrulho de 4 crases com blocos dentro, e um bloco fechado antes das seções, não escondem nada", () => {
+    const inside = "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. rodar:\n```sh\nnpm test\n```\n\n**Fora de escopo.** a";
+    const four = parseExpectation(`A expectativa:\n\`\`\`\`markdown\n${inside}\n\`\`\`\``);
+    assert.ok(four.ok, four.ok ? "" : four.problems.join("; "));
+    assert.equal(four.value.outOfScope, "a");
+    assert.match(four.value.items[0]!.verify!, /npm test/);
+    const preamble = parseExpectation(`Rodei antes:\n\`\`\`sh\ngit log\n\`\`\`\n\n${inside}`);
+    assert.ok(preamble.ok, preamble.ok ? "" : preamble.problems.join("; "));
+    // As regras depois do embrulho de 4 crases continuam conferidas.
+    const after = parseExpectation(`\`\`\`\`markdown\n${inside}\n\`\`\`\`\n\n**Regras de negócio.**\n- Desconto de 10% para clientes antigos.\n`);
+    assert.deepEqual(after.ok ? [] : after.problems, ['regra de negócio sem fonte: "Desconto de 10% para clientes antigos."']);
+  });
+
   it("um item cuja última linha termina com \"(pendente: …)\" é pendente", () => {
     const parsed = parseExpectation(
       "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. Prazo de recurso:\n  - vence em 15 dias úteis;\n  - o sábado conta (pendente: a pessoa confirma?)\n- E2. Outro.\n\n**Como verificar.**\n- E2. teste.\n\n**Fora de escopo.** a",
