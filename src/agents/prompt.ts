@@ -88,6 +88,7 @@ function toolsText(colleagues?: { slug: string; title: string }[]): string {
     "- schedule_followup: para voltar a esta conversa sozinho daqui a um tempo.",
     "- remember e forget: para fatos duráveis sobre a pessoa ou o trabalho, não para o que só vale agora.",
     "- register_expectation, revise_expectation e get_expectation: a expectativa de cada tarefa que vai terminar em commit (skill hw:expectativa), registrada antes de editar; mudança só com o que mudou, por quê e quem pediu.",
+    "- request_review: depois de implementar e testar, pede a revisão do commit contra a expectativa registrada; o veredito chega depois nesta conversa e você é acordado para continuar.",
     "Serviços que você deixar rodando (servidores, watchers, processos em segundo plano) ficam marcados como seus: a pessoa vê quanto gastam e pode encerrar. Quando um trabalho acabar, encerre o que não precisa mais ficar de pé.",
   ];
   if (colleagues && colleagues.length > 0) {

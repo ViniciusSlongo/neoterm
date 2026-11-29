@@ -1,0 +1,560 @@
+import { execFile } from "node:child_process";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
+import { and, asc, count, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import type { Delivery } from "../agents/deliver.ts";
+import { readSettings } from "../config.ts";
+import type { Core } from "../core.ts";
+import { errorMessage } from "../db/client.ts";
+import { reviewRounds, reviews } from "../db/schema.ts";
+import type { ToolCaller } from "../mcp/hub.ts";
+import { describeWhen } from "../routines/schedule.ts";
+import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
+import { TurnSettler } from "../runner/turn.ts";
+import { teamSkills } from "../skills.ts";
+import { type Expectation, type ExpectationVersion, ExpectationRefused, getExpectation, getVersion } from "./expectations.ts";
+import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
+
+/*
+ * Pedir revisão (Parte 2 da ferramenta de revisão). O autor pede com request_review; o revisor roda
+ * numa sessão própria do Claude Code, na pasta do projeto, com a skill hw:revisao; o veredito (o
+ * bloco hw-veredito) entra na conversa do autor, que é acordado para continuar.
+ *
+ * UMA REVISÃO POR EXPECTATIVA, EM RODADAS. A primeira rodada cria a sessão do revisor; as seguintes a
+ * retomam, com o veredito anterior no pedido. A pasta de trabalho é sempre a da expectativa: o
+ * Claude Code guarda a sessão pela pasta, e outra pasta não a acharia. O revisor confere o commit e,
+ * se a pasta do autor estiver em outro, usa uma worktree temporária (Passo 0 da hw:revisao).
+ *
+ * A FILA FICA NO BANCO. No máximo REVIEWS_AT_ONCE rodadas rodam ao mesmo tempo (uma revisão profunda
+ * gasta muito do plano, que é de todos os agentes); as outras esperam por ordem de chegada. O
+ * despacho anda quando um pedido chega, quando uma rodada termina e na varredura de 30 s. Num
+ * restart, a rodada que rodava volta para a fila e continua na mesma sessão (até REVIEW_ATTEMPTS
+ * vezes); o veredito que faltava entregar é entregue quando o motor volta. No limite do plano, a
+ * rodada espera a renovação, e nenhuma outra começa até lá.
+ *
+ * O VEREDITO É CONFERIDO (src/review/verdict.ts). Sem o bloco, ou com ele incoerente, o neoterm pede a
+ * correção uma vez, na mesma sessão; se vier errado de novo, a rodada falha, e a falha é entregue.
+ */
+
+export const REVIEWS_AT_ONCE = 2;
+export const REVIEW_ATTEMPTS = 3;
+
+const run = promisify(execFile);
+
+export class ReviewRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewRefused";
+  }
+}
+
+export type Review = typeof reviews.$inferSelect;
+export type ReviewRound = typeof reviewRounds.$inferSelect;
+
+/** O prompt de sistema do revisor. Começa com "Você é revisor", que é como o Claude falso dos testes o acha. */
+export const REVIEWER_SYSTEM = [
+  "Você é revisor, o revisor de código do neoterm. Você não escreveu o código e não tem a opinião do autor: só o pedido, a expectativa, o commit e como o autor testou.",
+  "Revise com a skill hw:revisao e siga o que ela manda, inclusive o bloco json hw-veredito no fim da resposta. Responda em pt-BR.",
+  "Só leia e rode coisas: não edite arquivos versionados, não faça commit nem push, não mude a branch da pasta do autor. Experimentos numa worktree temporária, removida no fim.",
+  "Nunca acesse produção, serviço externo real nem credencial de produção, e não mande mensagem para ninguém.",
+].join("\n");
+
+/**
+ * Como terminou um turno do revisor: respondeu; parou no limite do plano; a sessão dele sumiu (o
+ * histórico do Claude Code foi apagado) e uma nova foi aberta; o motor está parando; ou deu erro.
+ */
+type Turn =
+  | { kind: "answer"; text: string }
+  | { kind: "limit"; until: Date }
+  | { kind: "lost" }
+  | { kind: "stopped" }
+  | { kind: "error"; error: string };
+
+export class Reviews {
+  readonly #core: Core;
+  readonly #deliver: (delivery: Delivery) => Promise<unknown>;
+  readonly #planUsage: () => PlanUsage | null;
+  /** As rodadas que este motor está rodando ("revisão:rodada"). */
+  readonly #active = new Set<string>();
+  readonly #aborts = new Set<AbortController>();
+  /** Até quando o plano está no limite: nenhuma rodada começa antes. */
+  #pausedUntil = 0;
+  #filling = false;
+  #again = false;
+  #stopped = false;
+
+  constructor(core: Core, options: { deliver: (delivery: Delivery) => Promise<unknown>; planUsage?: () => PlanUsage | null }) {
+    this.#core = core;
+    this.#deliver = options.deliver;
+    this.#planUsage = options.planUsage ?? (() => null);
+  }
+
+  /** O pedido do autor. Devolve o texto da resposta; recusa com ReviewRefused. */
+  async request(
+    caller: ToolCaller,
+    input: { expectation: number; commit: string; base: string; request: string; tested: string; folder?: string },
+  ): Promise<string> {
+    const { db } = this.#core;
+    let expectation: Expectation;
+    let version: ExpectationVersion;
+    try {
+      ({ expectation, version } = await getVersion(db, input.expectation));
+    } catch (error) {
+      if (error instanceof ExpectationRefused) throw new ReviewRefused(error.message);
+      throw error;
+    }
+    if (expectation.agentId !== caller.agentId) {
+      throw new ReviewRefused(`a expectativa ${expectation.number} é de ${expectation.agentSlug}; quem pede a revisão é quem a registrou`);
+    }
+    if (input.folder?.trim() && resolve(input.folder.trim()) !== expectation.folder) {
+      throw new ReviewRefused(`a expectativa ${expectation.number} é da pasta ${expectation.folder}; a revisão roda nela`);
+    }
+    const request = input.request.trim();
+    const tested = input.tested.trim();
+    if (!request) throw new ReviewRefused("mande o pedido original da tarefa, nas palavras de quem pediu");
+    if (!tested) throw new ReviewRefused("diga como você testou");
+    if (!(await teamSkills((await readSettings()).skills))) {
+      throw new ReviewRefused("as skills do time não estão configuradas, e sem a hw:revisao não há revisão; peça à pessoa para configurar");
+    }
+    const commit = await resolveCommit(expectation.folder, input.commit);
+    if (!commit) throw new ReviewRefused(`o commit ${input.commit} não existe no repositório de ${expectation.folder}`);
+    const base = await resolveCommit(expectation.folder, input.base);
+    if (!base) throw new ReviewRefused(`a base ${input.base} não existe no repositório de ${expectation.folder}`);
+
+    const [existing] = await db.select().from(reviews).where(eq(reviews.expectationNumber, expectation.number));
+    if (existing) {
+      const [pending] = await db
+        .select()
+        .from(reviewRounds)
+        .where(and(eq(reviewRounds.reviewNumber, existing.number), inArray(reviewRounds.status, ["queued", "running"])));
+      if (pending) throw new ReviewRefused(`a rodada ${pending.round} da revisão ${existing.number} ainda não terminou; o veredito chega nesta conversa`);
+    }
+    const round = {
+      expectationVersion: version.version,
+      commit,
+      base,
+      request,
+      tested,
+      conversationId: caller.conversationId,
+      readOnly: caller.readOnly === true,
+    };
+    let created: ReviewRound | undefined;
+    try {
+      if (existing) {
+        [created] = await db
+          .insert(reviewRounds)
+          .values({
+            ...round,
+            reviewNumber: existing.number,
+            round: sql`(select coalesce(max(${reviewRounds.round}), 0) + 1 from ${reviewRounds} where ${reviewRounds.reviewNumber} = ${existing.number})`,
+          })
+          .returning();
+      } else {
+        const [, rounds] = await db.batch([
+          db
+            .insert(reviews)
+            .values({
+              expectationNumber: expectation.number,
+              agentId: caller.agentId,
+              agentSlug: caller.slug,
+              folder: expectation.folder,
+              sessionId: crypto.randomUUID(),
+            })
+            .returning(),
+          db
+            .insert(reviewRounds)
+            .values({ ...round, reviewNumber: sql`last_insert_rowid()`, round: 1 })
+            .returning(),
+        ]);
+        created = rounds[0];
+      }
+    } catch (error) {
+      // Dois pedidos juntos da mesma revisão: o índice das pendentes deixa passar um.
+      if (/UNIQUE constraint failed/i.test(String((error as { cause?: unknown }).cause ?? error))) {
+        throw new ReviewRefused("já há uma rodada desta revisão pedida; o veredito chega nesta conversa");
+      }
+      throw error;
+    }
+    if (!created) throw new Error("não consegui pedir a revisão");
+    const ahead = await this.#ahead(created);
+    this.#kick();
+    const later = ahead > 0 ? ` ${ahead === 1 ? "Há 1 revisão" : `Há ${ahead} revisões`} na frente; ela começa quando uma terminar.` : "";
+    return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}`;
+  }
+
+  /** A varredura de 30 s: o que esperava vaga ou a renovação do plano anda. */
+  async sweep(): Promise<void> {
+    this.#kick();
+  }
+
+  /**
+   * Ao ligar, antes da varredura: a rodada que rodava volta para a fila (ou falha, depois de
+   * REVIEW_ATTEMPTS começos), e o veredito devido é entregue.
+   */
+  async recover(): Promise<void> {
+    const { db, now } = this.#core;
+    await db.batch([
+      db
+        .update(reviewRounds)
+        .set({ status: "failed", error: "o neoterm reiniciou no meio desta rodada vezes demais", finishedAt: now(), delivery: "owed" })
+        .where(and(eq(reviewRounds.status, "running"), sql`${reviewRounds.attempts} >= ${REVIEW_ATTEMPTS}`)),
+      db.update(reviewRounds).set({ status: "queued" }).where(eq(reviewRounds.status, "running")),
+    ]);
+    for (const owed of await db.select().from(reviewRounds).where(eq(reviewRounds.delivery, "owed")).orderBy(asc(reviewRounds.createdAt))) {
+      void this.#deliverRound(owed);
+    }
+    this.#kick();
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    for (const abort of this.#aborts) abort.abort();
+  }
+
+  /** Quantas rodadas estão na frente desta (rodando, ou na fila desde antes). */
+  async #ahead(round: ReviewRound): Promise<number> {
+    const [row] = await this.#core.db
+      .select({ value: count() })
+      .from(reviewRounds)
+      .where(
+        or(
+          eq(reviewRounds.status, "running"),
+          and(eq(reviewRounds.status, "queued"), sql`${reviewRounds.createdAt} < ${round.createdAt.getTime()}`),
+        ),
+      );
+    const before = row?.value ?? 0;
+    return Math.max(0, before - (REVIEWS_AT_ONCE - 1));
+  }
+
+  #kick(): void {
+    if (this.#stopped) return;
+    if (this.#filling) {
+      this.#again = true;
+      return;
+    }
+    this.#filling = true;
+    void this.#fill()
+      .catch((error: unknown) => console.error(`revisões: ${errorMessage(error)}`))
+      .finally(() => {
+        this.#filling = false;
+        if (this.#again) {
+          this.#again = false;
+          this.#kick();
+        }
+      });
+  }
+
+  /** Começa rodadas da fila até o teto, por ordem de chegada. */
+  async #fill(): Promise<void> {
+    const { db, now } = this.#core;
+    while (!this.#stopped && this.#active.size < REVIEWS_AT_ONCE && now().getTime() >= this.#pausedUntil) {
+      const at = now();
+      const [next] = await db
+        .select()
+        .from(reviewRounds)
+        .where(and(eq(reviewRounds.status, "queued"), or(isNull(reviewRounds.notBefore), lte(reviewRounds.notBefore, at))))
+        .orderBy(asc(reviewRounds.createdAt))
+        .limit(1);
+      if (!next) return;
+      const [claimed] = await db
+        .update(reviewRounds)
+        .set({ status: "running", attempts: sql`${reviewRounds.attempts} + 1`, startedAt: at, notBefore: null })
+        .where(and(eq(reviewRounds.reviewNumber, next.reviewNumber), eq(reviewRounds.round, next.round), eq(reviewRounds.status, "queued")))
+        .returning();
+      if (!claimed) continue;
+      const key = `${claimed.reviewNumber}:${claimed.round}`;
+      this.#active.add(key);
+      void this.#run(claimed)
+        // Parando, a rodada fica "running": o próximo início a devolve para a fila.
+        .catch((error: unknown) => (this.#stopped ? undefined : this.#finish(claimed, { error: errorMessage(error) })))
+        .catch((error: unknown) => console.error(`revisão ${key}: ${errorMessage(error)}`))
+        .finally(() => {
+          this.#active.delete(key);
+          this.#kick();
+        });
+    }
+  }
+
+  /** Uma rodada, do pedido ao veredito conferido. */
+  async #run(round: ReviewRound): Promise<void> {
+    const { db } = this.#core;
+    if (round.attempts > REVIEW_ATTEMPTS) {
+      await this.#finish(round, { error: `a rodada começou ${round.attempts} vezes sem terminar` });
+      return;
+    }
+    const [review] = await db.select().from(reviews).where(eq(reviews.number, round.reviewNumber));
+    if (!review) return;
+    const settings = await readSettings();
+    const skills = await teamSkills(settings.skills);
+    if (!skills) {
+      await this.#finish(round, { error: "as skills do time não estão configuradas, e sem a hw:revisao não há revisão" });
+      return;
+    }
+    const { version } = await getVersion(db, review.expectationNumber, round.expectationVersion);
+    const context = { round: round.round, commit: round.commit, items: version.items };
+    const turn = (prompt: string, opening: boolean) => this.#turn(review, round, prompt, { pluginDir: skills.pluginDir, model: settings.defaultModel, opening });
+
+    let text = round.output;
+    if (!text) {
+      const prompt = round.promptSent ? continuePrompt(round) : await this.#roundPrompt(review, round, version);
+      let answer = await turn(prompt, true);
+      // A sessão sumiu e uma nova foi aberta: o pedido inteiro, nela.
+      if (answer.kind === "lost") answer = await turn(await this.#roundPrompt(review, round, version), true);
+      if (answer.kind !== "answer") return this.#stopTurn(round, answer);
+      text = answer.text;
+      await db.update(reviewRounds).set({ output: text }).where(this.#key(round));
+    }
+    let read = readVerdict(text, context);
+    if (!read.ok && !round.correctionAsked) {
+      await db.update(reviewRounds).set({ correctionAsked: true }).where(this.#key(round));
+      const answer = await turn(correctionPrompt(read.problems, round), false);
+      if (answer.kind !== "answer") {
+        // A correção não chegou a ser respondida: na próxima vez, pede de novo.
+        await db.update(reviewRounds).set({ correctionAsked: false }).where(this.#key(round));
+        return this.#stopTurn(round, answer);
+      }
+      text = answer.text;
+      await db.update(reviewRounds).set({ output: text }).where(this.#key(round));
+      read = readVerdict(text, context);
+    }
+    await this.#finish(round, read.ok ? { verdict: read.verdict } : { error: `o revisor não entregou um veredito válido: ${read.problems.join("; ")}` });
+  }
+
+  /** O turno parou sem resposta: no limite do plano, espera a renovação; parando, fica para o próximo início; senão, falha. */
+  async #stopTurn(round: ReviewRound, stop: Exclude<Turn, { kind: "answer" }>): Promise<void> {
+    if (stop.kind === "stopped") return;
+    if (stop.kind === "error" || stop.kind === "lost") {
+      await this.#finish(round, { error: stop.kind === "lost" ? "a sessão do revisor sumiu duas vezes" : stop.error });
+      return;
+    }
+    this.#pausedUntil = Math.max(this.#pausedUntil, stop.until.getTime());
+    // Volta para a fila sem contar a tentativa: o limite não é culpa da rodada.
+    await this.#core.db
+      .update(reviewRounds)
+      .set({ status: "queued", notBefore: stop.until, attempts: sql`${reviewRounds.attempts} - 1` })
+      .where(and(this.#key(round), eq(reviewRounds.status, "running")));
+  }
+
+  /** Um turno do revisor na sessão da revisão. */
+  async #turn(review: Review, round: ReviewRound, prompt: string, options: { pluginDir: string; model: string; opening: boolean }): Promise<Turn> {
+    const { db, bus, now } = this.#core;
+    const [current] = await db.select().from(reviews).where(eq(reviews.number, review.number));
+    const session = current ?? review;
+    const abort = new AbortController();
+    this.#aborts.add(abort);
+    const input = new TurnInput({ injectable: false });
+    const settler = new TurnSettler(input);
+    let text = "";
+    let failure: string | undefined;
+    try {
+      for await (const event of runClaude({
+        prompt,
+        cwd: session.folder,
+        model: options.model,
+        systemPrompt: REVIEWER_SYSTEM,
+        addDirs: [],
+        pluginDirs: [options.pluginDir],
+        sessionId: session.sessionId,
+        resume: session.sessionStarted,
+        agent: `revisor-${session.number}`,
+        input,
+        signal: abort.signal,
+      })) {
+        if (event.type === "init") {
+          if (!session.sessionStarted) {
+            await db.update(reviews).set({ sessionStarted: true }).where(eq(reviews.number, session.number));
+            session.sessionStarted = true;
+          }
+          if (options.opening && !round.promptSent) {
+            await db.update(reviewRounds).set({ promptSent: true }).where(this.#key(round));
+            round.promptSent = true;
+          }
+        }
+        if (event.type === "plan_usage") bus.emit({ type: "plan_usage", usage: event.usage });
+        if (event.type === "result") {
+          if (!event.ok) {
+            failure = event.text || "o revisor parou sem responder";
+            input.finish();
+            break;
+          }
+          if (event.text.trim()) text = event.text;
+        }
+        settler.see(event);
+      }
+    } catch (error) {
+      if (this.#stopped) return { kind: "stopped" };
+      // A sessão sumiu (o histórico do Claude Code foi apagado): abre outra, para o pedido inteiro.
+      if (error instanceof ClaudeError && !error.started && session.sessionStarted) {
+        await db.update(reviews).set({ sessionId: crypto.randomUUID(), sessionStarted: false }).where(eq(reviews.number, session.number));
+        await db.update(reviewRounds).set({ promptSent: false, correctionAsked: false }).where(this.#key(round));
+        round.promptSent = false;
+        return { kind: "lost" };
+      }
+      return { kind: "error", error: errorMessage(error) };
+    } finally {
+      settler.dispose();
+      input.close();
+      this.#aborts.delete(abort);
+    }
+    if (this.#stopped) return { kind: "stopped" };
+    if (failure) {
+      const until = planLimitRetryAt(failure, now(), this.#planUsage());
+      return until ? { kind: "limit", until } : { kind: "error", error: failure };
+    }
+    if (!text) return { kind: "error", error: "o revisor terminou sem resposta" };
+    return { kind: "answer", text };
+  }
+
+  /** Termina a rodada e, no mesmo UPDATE, deixa o veredito (ou a falha) devido a quem pediu. */
+  async #finish(round: ReviewRound, result: { verdict: Verdict } | { error: string }): Promise<void> {
+    const verdict = "verdict" in result ? result.verdict : null;
+    const [done] = await this.#core.db
+      .update(reviewRounds)
+      .set({
+        status: verdict ? "done" : "failed",
+        verdict,
+        verdictStatus: verdict?.status ?? null,
+        blockers: verdict ? verdict.achados.filter((finding) => finding.nivel === "bloqueia").length : null,
+        error: "error" in result ? result.error : null,
+        finishedAt: this.#core.now(),
+        delivery: "owed",
+      })
+      .where(and(this.#key(round), eq(reviewRounds.status, "running")))
+      .returning();
+    if (done) await this.#deliverRound(done);
+  }
+
+  /** A nota e a marca de entregue vão juntas; se a entrega falhar, fica devida para o próximo início. */
+  async #deliverRound(round: ReviewRound): Promise<void> {
+    const { db } = this.#core;
+    try {
+      const [review] = await db.select().from(reviews).where(eq(reviews.number, round.reviewNumber));
+      if (!review) return;
+      const { expectation } = await getExpectation(db, review.expectationNumber);
+      const markDelivered = db
+        .update(reviewRounds)
+        .set({ delivery: "done" })
+        .where(and(this.#key(round), eq(reviewRounds.delivery, "owed")));
+      await this.#deliver({ ...roundDelivery(review, expectation, round), withNote: markDelivered });
+      await markDelivered;
+    } catch (error) {
+      console.error(`revisão ${round.reviewNumber}, rodada ${round.round}: não entreguei o veredito: ${errorMessage(error)}`);
+    }
+  }
+
+  #key(round: ReviewRound) {
+    return and(eq(reviewRounds.reviewNumber, round.reviewNumber), eq(reviewRounds.round, round.round));
+  }
+
+  /** O pedido de uma rodada: tudo o que a hw:revisao pede, e o veredito anterior da rodada 2 em diante. */
+  async #roundPrompt(review: Review, round: ReviewRound, version: ExpectationVersion): Promise<string> {
+    const { db } = this.#core;
+    const { expectation, versions } = await getExpectation(db, review.expectationNumber);
+    const settings = await readSettings();
+    const now = this.#core.now();
+    const history = versions
+      .filter((entry) => entry.version > 1 && entry.version <= version.version)
+      .map((entry) => `- versão ${entry.version} (${describeWhen(entry.createdAt, settings.timezone, now)}): ${entry.changeWhat} Por quê: ${entry.changeWhy} Quem pediu: ${entry.changeBy}`);
+    const [previous] =
+      round.round > 1
+        ? await db
+            .select()
+            .from(reviewRounds)
+            .where(and(eq(reviewRounds.reviewNumber, review.number), eq(reviewRounds.round, round.round - 1)))
+        : [];
+    const lines = [
+      `Pedido de revisão, rodada ${round.round} (revisão ${review.number} da expectativa ${expectation.number}: ${expectation.title}).`,
+      "",
+      `- Pasta do projeto: ${review.folder}. É a pasta do autor: confirme o commit com git rev-parse HEAD; se ela estiver em outro commit ou com mudanças não commitadas, revise numa worktree temporária no commit pedido, sem mudar a branch dela.`,
+      `- Commit: ${round.commit}. Base: ${round.base}. O diff: git diff ${round.base}...${round.commit}.`,
+      `- Autor: ${review.agentSlug}.`,
+      "",
+      "Pedido original:",
+      round.request,
+      "",
+      `Expectativa ${expectation.number}, versão ${version.version} (a versão registrada, que é a que você confere):`,
+      "````markdown",
+      version.text,
+      "````",
+      ...(history.length ? ["", "Mudanças registradas na expectativa (o que mudou, por quê, quem pediu):", ...history] : []),
+      "",
+      "Como o autor testou:",
+      round.tested,
+    ];
+    if (round.round > 1) {
+      lines.push(
+        "",
+        previous?.verdict
+          ? `O veredito da rodada ${round.round - 1}, para conferir primeiro (os bloqueantes resolvidos vão em "anteriores"; achado aberto mantém o id; achado novo ganha o próximo número):`
+          : `A rodada ${round.round - 1} terminou sem veredito${previous?.error ? ` (${previous.error})` : ""}.`,
+        ...(previous?.verdict ? ["```json hw-veredito", JSON.stringify(previous.verdict, null, 2), "```"] : []),
+      );
+    }
+    lines.push("", `Termine com o bloco json hw-veredito, com "rodada": ${round.round}, "commit": "${round.commit}" e o resultado de cada item da expectativa (${version.items.map((item) => item.id).join(", ")}).`);
+    return lines.join("\n");
+  }
+}
+
+/** O pedido já está na sessão (um restart, ou o limite do plano, cortou a rodada): só continuar. */
+function continuePrompt(round: ReviewRound): string {
+  return `A rodada ${round.round} desta revisão foi interrompida (o neoterm reiniciou, ou o plano chegou ao limite e já renovou). Continue de onde parou e termine com o bloco json hw-veredito, com "rodada": ${round.round} e "commit": "${round.commit}".`;
+}
+
+/** O bloco veio errado: o que consertar. */
+function correctionPrompt(problems: readonly string[], round: ReviewRound): string {
+  return [
+    `O bloco hw-veredito da rodada ${round.round} não está certo:`,
+    ...problems.map((problem) => `- ${problem}`),
+    "",
+    `Mande de novo o veredito, terminando com o bloco json hw-veredito corrigido ("rodada": ${round.round}, "commit": "${round.commit}"). Não precisa revisar de novo o que já revisou.`,
+  ].join("\n");
+}
+
+/** O que entra na conversa de quem pediu (a nota) e o que o acorda (o chamado). */
+export function roundDelivery(review: Review, expectation: Expectation, round: ReviewRound): Omit<Delivery, "withNote"> {
+  const verdict = round.verdict;
+  const head = `Revisão da expectativa ${expectation.number}, rodada ${round.round}`;
+  const short = round.commit.slice(0, 7);
+  let outcome: string;
+  let noteText: string;
+  let next: string;
+  if (verdict?.status === "aprovado") {
+    outcome = "aprovado";
+    noteText = `${expectation.title} · commit ${short} aprovado.`;
+    next = `Siga com o push e o deploy do commit aprovado ${round.commit}, e depois confira cada item da expectativa no ambiente publicado.`;
+  } else if (verdict) {
+    const blocking = blockingLines(verdict);
+    outcome = blocking.length ? `mudanças (${blocking.length} ${blocking.length === 1 ? "bloqueia" : "bloqueiam"})` : "mudanças";
+    noteText = [`${expectation.title} · commit ${short}.`, ...(blocking.length ? ["Bloqueiam:", ...blocking.map((line) => `- ${line}`)] : [])].join("\n");
+    next = `Corrija o que bloqueia e peça a rodada ${round.round + 1} com request_review (expectativa ${expectation.number}): o neoterm passa este veredito ao revisor. Na terceira rodada sem aprovação, a decisão vai para a pessoa.`;
+  } else {
+    outcome = "falhou";
+    noteText = `${expectation.title} · commit ${short}. A revisão não terminou: ${round.error ?? "motivo desconhecido"}.`;
+    next = `A revisão não terminou (${round.error ?? "motivo desconhecido"}). Peça de novo com request_review (expectativa ${expectation.number}) se ainda precisar.`;
+  }
+  return {
+    slug: review.agentSlug,
+    agentId: review.agentId,
+    conversationId: round.conversationId,
+    from: "revisor",
+    note: { title: `${head}: ${outcome}`, text: noteText },
+    call: {
+      title: `Veredito da revisão ${review.number}, rodada ${round.round}: ${outcome}`,
+      text: [round.output ? `A resposta do revisor:\n\n${round.output}` : `A revisão não terminou: ${round.error ?? "motivo desconhecido"}.`, "", next].join("\n"),
+    },
+    ...(round.readOnly ? { readOnly: true } : {}),
+  };
+}
+
+/** O SHA completo de um commit no repositório da pasta; undefined se não existe. */
+export async function resolveCommit(folder: string, ref: string): Promise<string | undefined> {
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.startsWith("-")) return undefined;
+  try {
+    const { stdout } = await run("git", ["-C", folder, "rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`]);
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+

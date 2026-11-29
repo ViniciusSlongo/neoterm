@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { argOf, closedEarly, FAKE_STATE, fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+
+const { readSettings, writeSettings } = await import("../src/config.ts");
+const { reviewRounds, reviews } = await import("../src/db/schema.ts");
+const { neotermTools } = await import("../src/mcp/tools.ts");
+const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
+const { REVIEWS_AT_ONCE } = await import("../src/review/reviews.ts");
+const { and, eq } = await import("drizzle-orm");
+
+/*
+ * Pedir revisão: o revisor roda numa sessão própria (o Claude falso faz o papel dele, pelo roteiro
+ * "revisor"), o veredito é conferido e entregue a quem pediu, que é acordado.
+ */
+
+const git = (repo: string, ...args: string[]) =>
+  execFileSync("git", ["-C", repo, "-c", "user.name=teste", "-c", "user.email=teste@neoterm", ...args], { encoding: "utf8" }).trim();
+
+/** Um repositório de skills como o do time, com a hw:revisao. */
+function skillsRepo(): string {
+  const repo = makeFolder("skills-revisao");
+  git(repo, "init", "-q", "-b", "main");
+  mkdirSync(join(repo, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(repo, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "hw", version: "0.1.0" }));
+  mkdirSync(join(repo, "skills", "revisao"), { recursive: true });
+  writeFileSync(join(repo, "skills", "revisao", "SKILL.md"), "---\nname: revisao\ndescription: revisa\n---\nrevise\n");
+  writeFileSync(join(repo, "MODO.md"), "# Modo do time\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "skills");
+  return repo;
+}
+
+/** O projeto: um repositório com a base e um commit por cima. */
+function projectRepo(name: string): { folder: string; base: string; commit: (message: string) => string } {
+  const folder = makeFolder(name);
+  git(folder, "init", "-q", "-b", "main");
+  writeFileSync(join(folder, "app.ts"), "export const x = 1;\n");
+  git(folder, "add", "-A");
+  git(folder, "commit", "-q", "-m", "base");
+  const base = git(folder, "rev-parse", "HEAD");
+  let counter = 1;
+  return {
+    folder: realpathSync(folder),
+    base,
+    commit: (message: string) => {
+      writeFileSync(join(folder, "app.ts"), `export const x = ${++counter};\n`);
+      git(folder, "commit", "-q", "-am", message);
+      return git(folder, "rev-parse", "HEAD");
+    },
+  };
+}
+
+const EXPECTATION = `**Objetivo.** O x passa a valer 2.
+
+**Resultados esperados.**
+- E1. app.ts exporta x = 2.
+- E2. pendente: o x pode ser 3?
+
+**Como verificar.**
+- E1. Ler o arquivo.
+
+**Fora de escopo.** O resto do app.
+`;
+
+type Verdict = Record<string, unknown>;
+const verdict = (commit: string, round: number, extra: Partial<Verdict> = {}): Verdict => ({
+  status: "mudancas",
+  commit,
+  rodada: round,
+  expectativa: [
+    { id: "E1", resultado: "nao_atendido", evidencia: "x = 1" },
+    { id: "E2", resultado: "pendente" },
+  ],
+  fora_de_escopo_ok: true,
+  achados: [{ id: "A1", nivel: "bloqueia", angulo: "bugs", local: "app.ts:1", achado: "o x continua 1", evidencia: "cat app.ts" }],
+  anteriores: [],
+  ...extra,
+});
+const answer = (value: Verdict, summary = "Revisei o commit.") => `${summary}\n\n\`\`\`json hw-veredito\n${JSON.stringify(value, null, 2)}\n\`\`\``;
+const call = (tool: string, args: Record<string, unknown>) => `!mcp ${tool} ${JSON.stringify(args)}`;
+
+let t: TestNeoterm;
+let offsetMs = 0;
+let settings: Awaited<ReturnType<typeof readSettings>>;
+before(async () => {
+  t = await startNeoterm({ now: () => new Date(Date.now() + offsetMs) });
+  settings = await readSettings();
+  await writeSettings({ ...settings, skills: skillsRepo() });
+  for (const slug of ["ana", "bia", "caio", "duda"]) await makeAgent(slug, {});
+});
+after(async () => {
+  await writeSettings(settings);
+  await t.close();
+});
+
+type Message = { author: string; text: string; meta: { delivery?: { from: string; title: string } } };
+const messagesOf = async (slug: string) => (await t.api<{ messages: Message[] }>(`/agents/${slug}/messages?limit=200`)).body.messages;
+const reviewerCalls = () => fakeCalls().filter((entry) => entry.agent === "revisor");
+const roundOf = async (review: number, round: number) =>
+  (await t.db.select().from(reviewRounds).where(and(eq(reviewRounds.reviewNumber, review), eq(reviewRounds.round, round))))[0];
+
+/** O agente registra a expectativa e devolve o número. */
+async function register(agent: string, folder: string, title: string): Promise<number> {
+  setScript({ [agent]: call("register_expectation", { title, folder, text: EXPECTATION }) });
+  const outcome = await t.neoterm.chat(agent, "registra");
+  return Number(/Expectativa (\d+) registrada/.exec(outcome.text)![1]);
+}
+
+/** O agente pede a revisão (com o roteiro do revisor, se dado); devolve a resposta da ferramenta. */
+async function requestReview(agent: string, args: Record<string, unknown>, afterwards: string[] = [], reviewer?: string | string[]): Promise<string> {
+  setScript({ [agent]: [call("request_review", args), ...afterwards], ...(reviewer ? { revisor: reviewer } : {}) });
+  const outcome = await t.neoterm.chat(agent, "pede a revisão");
+  return outcome.text.replace("[request_review] ", "");
+}
+
+describe("pedir revisão", () => {
+  let project: ReturnType<typeof projectRepo>;
+  let expectation: number;
+  let first: string;
+  let session: string | undefined;
+
+  before(async () => {
+    project = projectRepo("projeto-revisao");
+    expectation = await register("ana", project.folder, "x vale 2");
+  });
+
+  it("rodada 1: o revisor roda numa sessão própria, na pasta, com as skills e sem as ferramentas do neoterm; o veredito chega e acorda quem pediu", async () => {
+    first = project.commit("x = 2");
+    setScript({ ana: [call("request_review", { expectation, commit: first.slice(0, 10), base: "main~1", request: "a pessoa pediu x = 2", tested: "rodei o app" }), "vou corrigir"], revisor: answer(verdict(first, 1)) });
+    const outcome = await t.neoterm.chat("ana", "pede a revisão");
+    assert.match(
+      outcome.text,
+      new RegExp(`^\\[request_review\\] Revisão 1, rodada 1 pedida \\(expectativa ${expectation}, versão 1, commit ${first.slice(0, 7)}\\)\\. O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar\\. Não peça de novo\\.$`),
+    );
+    await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "vou corrigir");
+
+    const reviewer = reviewerCalls()[0]!;
+    assert.equal(reviewer.cwd, project.folder);
+    assert.ok(argOf(reviewer, "--plugin-dir"), "com as skills do time");
+    assert.equal(argOf(reviewer, "--mcp-config"), undefined, "sem as ferramentas do neoterm");
+    session = argOf(reviewer, "--session-id");
+    assert.ok(session);
+    assert.match(reviewer.system, /^Você é revisor, o revisor de código do neoterm\./);
+    for (const piece of [
+      `Pedido de revisão, rodada 1 (revisão 1 da expectativa ${expectation}: x vale 2).`,
+      `- Commit: ${first}. Base: ${project.base}. O diff: git diff ${project.base}...${first}.`,
+      "a pessoa pediu x = 2",
+      "- E1. app.ts exporta x = 2.",
+      "Como o autor testou:\nrodei o app",
+      '"rodada": 1',
+      "confirme o commit com git rev-parse HEAD",
+    ]) {
+      assert.ok(reviewer.prompt.includes(piece), `o prompt tem: ${piece}\n---\n${reviewer.prompt}`);
+    }
+
+    const round = await roundOf(1, 1);
+    assert.deepEqual([round?.status, round?.verdictStatus, round?.blockers, round?.delivery, round?.expectationVersion], ["done", "mudancas", 1, "done", 1]);
+    const note = (await messagesOf("ana")).find((message) => message.meta.delivery?.from === "revisor")!;
+    assert.equal(note.meta.delivery?.title, `Revisão da expectativa ${expectation}, rodada 1: mudanças (1 bloqueia)`);
+    assert.equal(note.text, `x vale 2 · commit ${first.slice(0, 7)}.\nBloqueiam:\n- A1 · app.ts:1 · o x continua 1`);
+    const wake = fakeCalls().filter((entry) => entry.agent === "ana").at(-1)!;
+    assert.match(wake.prompt, /^\[Veredito da revisão 1, rodada 1: mudanças \(1 bloqueia\)\]\n\nA resposta do revisor:\n\nRevisei o commit\./);
+    assert.match(wake.prompt, /Corrija o que bloqueia e peça a rodada 2 com request_review \(expectativa \d+\): o neoterm passa este veredito ao revisor\./);
+  });
+
+  it("rodada 2: na mesma sessão do revisor, com o veredito da rodada 1; aprovado", async () => {
+    const second = project.commit("x = 2 de verdade");
+    const approved = verdict(second, 2, {
+      status: "aprovado",
+      expectativa: [
+        { id: "E1", resultado: "atendido", evidencia: "x = 2" },
+        { id: "E2", resultado: "pendente" },
+      ],
+      achados: [],
+      anteriores: [{ id: "A1", local: "app.ts:1", achado: "o x continua 1", resolvido: true }],
+    });
+    const response = await requestReview("ana", { expectation, commit: second, base: project.base, request: "a pessoa pediu x = 2", tested: "rodei de novo" }, ["vou fazer o push"], answer(approved));
+    assert.match(response, /^Revisão 1, rodada 2 pedida/);
+    await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "vou fazer o push");
+    const reviewer = reviewerCalls().at(-1)!;
+    assert.equal(argOf(reviewer, "--resume"), session, "a mesma sessão");
+    assert.ok(reviewer.prompt.includes("O veredito da rodada 1, para conferir primeiro"));
+    assert.ok(reviewer.prompt.includes('"achado": "o x continua 1"'));
+    assert.ok(reviewer.prompt.includes('"rodada": 2'));
+    const note = (await messagesOf("ana")).filter((message) => message.meta.delivery?.from === "revisor").at(-1)!;
+    assert.equal(note.meta.delivery?.title, `Revisão da expectativa ${expectation}, rodada 2: aprovado`);
+    const wake = fakeCalls().filter((entry) => entry.agent === "ana").at(-1)!;
+    assert.match(wake.prompt, new RegExp(`Siga com o push e o deploy do commit aprovado ${second}`));
+    assert.equal((await roundOf(1, 2))?.verdictStatus, "aprovado");
+  });
+
+  it("recusa: expectativa que não existe, de outro agente, commit que não existe, rodada em andamento, sem as skills", async () => {
+    const args = { expectation, commit: "HEAD", base: project.base, request: "x", tested: "y" };
+    assert.equal(await requestReview("ana", { ...args, expectation: 99 }), "Não deu: não existe expectativa 99.");
+    assert.equal(await requestReview("bia", args), `Não deu: a expectativa ${expectation} é de ana; quem pede a revisão é quem a registrou.`);
+    assert.equal(await requestReview("ana", { ...args, commit: "naoexiste" }), `Não deu: o commit naoexiste não existe no repositório de ${project.folder}.`);
+    assert.equal(await requestReview("ana", { ...args, folder: "/outra/pasta" }), `Não deu: a expectativa ${expectation} é da pasta ${project.folder}; a revisão roda nela.`);
+    const current = await t.neoterm.core.db.select().from(reviewRounds);
+    // Rodada em andamento: o revisor demora. Os dois pedidos no mesmo roteiro, para o do revisor não mudar no meio.
+    const head = git(project.folder, "rev-parse", "HEAD");
+    setScript({ ana: [call("request_review", args), call("request_review", args), "ok"], revisor: `!dormir 1500\n${answer(verdict(head, 3))}` });
+    assert.match((await t.neoterm.chat("ana", "pede")).text, /^\[request_review\] Revisão 1, rodada 3 pedida/);
+    assert.equal(
+      (await t.neoterm.chat("ana", "pede de novo")).text.replace("[request_review] ", ""),
+      "Não deu: a rodada 3 da revisão 1 ainda não terminou; o veredito chega nesta conversa.",
+    );
+    // O veredito da rodada 3 acorda a ana; espera esse turno acabar antes do próximo roteiro.
+    await waitFor(async () => (await roundOf(1, 3))?.delivery === "done", 15_000);
+    await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "ok");
+    // Sem as skills do time não há hw:revisao.
+    const configured = await readSettings();
+    await writeSettings({ ...configured, skills: undefined });
+    try {
+      assert.equal(await requestReview("ana", args), "Não deu: as skills do time não estão configuradas, e sem a hw:revisao não há revisão; peça à pessoa para configurar.");
+    } finally {
+      await writeSettings(configured);
+    }
+    assert.equal((await t.neoterm.core.db.select().from(reviewRounds)).length, current.length + 1, "só a rodada 3 foi gravada");
+  });
+});
+
+describe("a sessão do revisor dura o que a revisão durar", () => {
+  it("a entrada do revisor só fecha quando ele termina: uma revisão longa não é cortada", async () => {
+    const project = projectRepo("projeto-longa");
+    const number = await register("duda", project.folder, "longa");
+    const commit = project.commit("muda");
+    await requestReview("duda", { expectation: number, commit, base: project.base, request: "x", tested: "y" }, ["duda leu"], `!dormir 1500\n${answer(verdict(commit, 1))}`);
+    await waitFor(async () => (await messagesOf("duda")).at(-1)?.text === "duda leu", 15_000);
+    // No Claude Code de verdade, a entrada fechada com ele trabalhando o mataria 15 s depois.
+    assert.deepEqual(closedEarly().filter((entry) => entry.agent === "revisor"), []);
+  });
+});
+
+describe("o veredito conferido", () => {
+  it("sem o bloco, o neoterm pede a correção uma vez, na mesma sessão; corrigido, vale", async () => {
+    const project = projectRepo("projeto-correcao");
+    const number = await register("bia", project.folder, "correção");
+    const commit = project.commit("muda");
+    const before = reviewerCalls().length;
+    await requestReview("bia", { expectation: number, commit, base: project.base, request: "x", tested: "y" }, ["ok"], ["Revisei, mas esqueci o bloco.", answer(verdict(commit, 1))]);
+    await waitFor(async () => (await messagesOf("bia")).at(-1)?.text === "ok");
+    const calls = reviewerCalls().slice(before);
+    assert.equal(calls.length, 2);
+    assert.equal(argOf(calls[1]!, "--resume"), argOf(calls[0]!, "--session-id"));
+    assert.match(calls[1]!.prompt, /^O bloco hw-veredito da rodada 1 não está certo:\n- a resposta não termina com o bloco "```json hw-veredito"/);
+    const [review] = await t.db.select().from(reviews).where(eq(reviews.expectationNumber, number));
+    assert.equal((await roundOf(review!.number, 1))?.status, "done");
+  });
+
+  it("aprovado com achado que bloqueia, duas vezes: a rodada falha, e a falha é entregue", async () => {
+    const project = projectRepo("projeto-incoerente");
+    const number = await register("caio", project.folder, "incoerente");
+    const commit = project.commit("muda");
+    const incoherent = answer(verdict(commit, 1, { status: "aprovado" }));
+    await requestReview("caio", { expectation: number, commit, base: project.base, request: "x", tested: "y" }, ["entendi"], [incoherent, incoherent]);
+    await waitFor(async () => (await messagesOf("caio")).at(-1)?.text === "entendi");
+    const [review] = await t.db.select().from(reviews).where(eq(reviews.expectationNumber, number));
+    const round = await roundOf(review!.number, 1);
+    assert.equal(round?.status, "failed");
+    assert.match(round?.error ?? "", /^o revisor não entregou um veredito válido: "aprovado" com 1 achado que bloqueia; "aprovado" com E1 não atendido$/);
+    const note = (await messagesOf("caio")).find((message) => message.meta.delivery?.from === "revisor")!;
+    assert.equal(note.meta.delivery?.title, `Revisão da expectativa ${number}, rodada 1: falhou`);
+  });
+});
+
+describe("as revisões em paralelo, com teto", () => {
+  it(`no máximo ${REVIEWS_AT_ONCE} ao mesmo tempo; a terceira espera e começa quando uma termina`, async () => {
+    const pedidos: { agent: string; number: number; commit: string; base: string }[] = [];
+    for (const agent of ["ana", "bia", "duda"]) {
+      const project = projectRepo(`projeto-teto-${agent}`);
+      const number = await register(agent, project.folder, `teto ${agent}`);
+      pedidos.push({ agent, number, commit: project.commit("muda"), base: project.base });
+    }
+    // O Claude falso lê o roteiro do revisor em ordem: as rodadas começam na ordem dos pedidos.
+    const verdicts = pedidos.map((pedido) => `!dormir 1200\n${answer(verdict(pedido.commit, 1))}`);
+    setScript({ revisor: verdicts, ...Object.fromEntries(pedidos.map((pedido) => [pedido.agent, [call("request_review", { expectation: pedido.number, commit: pedido.commit, base: pedido.base, request: "x", tested: "y" }), "ok"]])) });
+    const before = reviewerCalls().length;
+    const responses: string[] = [];
+    for (const pedido of pedidos) responses.push((await t.neoterm.chat(pedido.agent, "pede a revisão")).text.replace("[request_review] ", ""));
+    assert.match(responses[2]!, /Há 1 revisão na frente; ela começa quando uma terminar\.$/);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(reviewerCalls().length - before, REVIEWS_AT_ONCE, "só duas rodando");
+    await waitFor(async () => reviewerCalls().length - before === 3, 15_000);
+    // Tudo assentado antes do próximo teste: as três rodadas terminadas e entregues, e os autores acordados.
+    for (const pedido of pedidos) {
+      const [review] = await t.db.select().from(reviews).where(eq(reviews.expectationNumber, pedido.number));
+      await waitFor(async () => (await roundOf(review!.number, 1))?.delivery === "done", 20_000);
+      await waitFor(async () => (await messagesOf(pedido.agent)).at(-1)?.text === "ok", 20_000);
+    }
+  });
+});
+
+describe("nada se perde", () => {
+  it("restart: a rodada que rodava continua na mesma sessão; a que começou 3 vezes falha; o veredito devido é entregue", async () => {
+    const duda = await ensureAgentRow(t.db, "duda");
+    const conversation = (await mainConversation(t.db, duda.id)).id;
+    const make = async (title: string, round: Partial<typeof reviewRounds.$inferInsert>, sessionStarted: boolean) => {
+      const project = projectRepo(`projeto-${title}`);
+      const number = await register("duda", project.folder, title);
+      const commit = project.commit("muda");
+      const sessionId = crypto.randomUUID();
+      if (sessionStarted) {
+        mkdirSync(join(FAKE_STATE, "sessions"), { recursive: true });
+        writeFileSync(join(FAKE_STATE, "sessions", `${sessionId}.json`), JSON.stringify(["o pedido da rodada 1"]));
+      }
+      const [review] = await t.db
+        .insert(reviews)
+        .values({ expectationNumber: number, agentId: duda.id, agentSlug: "duda", folder: project.folder, sessionId, sessionStarted })
+        .returning();
+      await t.db.insert(reviewRounds).values({
+        reviewNumber: review!.number,
+        round: 1,
+        expectationVersion: 1,
+        commit,
+        base: project.base,
+        request: "x",
+        tested: "y",
+        conversationId: conversation,
+        ...round,
+      });
+      return { review: review!, commit };
+    };
+    // O que o motor anterior deixou no banco quando parou.
+    const interrupted = await make("interrompida", { status: "running", attempts: 1, promptSent: true }, true);
+    const tired = await make("cansada", { status: "running", attempts: 3, promptSent: true }, true);
+    const owed = await make("devida", { status: "done", delivery: "owed", output: "Revisei.", verdictStatus: "mudancas", blockers: 1 }, true);
+    await t.db.update(reviewRounds).set({ verdict: verdict(owed.commit, 1) as never }).where(eq(reviewRounds.reviewNumber, owed.review.number));
+    setScript({ revisor: answer(verdict(interrupted.commit, 1)), duda: "duda leu" });
+
+    // Um motor novo sobre o mesmo banco, como depois de um restart.
+    const before = reviewerCalls().length;
+    const restarted = await startNeoterm();
+    try {
+      await restarted.neoterm.reviews.recover();
+      await waitFor(async () => (await roundOf(interrupted.review.number, 1))?.delivery === "done", 15_000);
+      await waitFor(async () => (await roundOf(tired.review.number, 1))?.delivery === "done");
+      await waitFor(async () => (await roundOf(owed.review.number, 1))?.delivery === "done");
+      await waitFor(async () => (await messagesOf("duda")).filter((message) => message.text === "duda leu").length === 3, 15_000);
+      await waitFor(() => restarted.neoterm.core.engine.running.length === 0);
+    } finally {
+      await restarted.close();
+    }
+    const resumed = reviewerCalls().slice(before);
+    assert.equal(resumed.length, 1, "só a interrompida roda de novo");
+    assert.equal(argOf(resumed[0]!, "--resume"), interrupted.review.sessionId, "na mesma sessão");
+    assert.match(resumed[0]!.prompt, /^A rodada 1 desta revisão foi interrompida/);
+    assert.equal((await roundOf(interrupted.review.number, 1))?.status, "done");
+    const failed = await roundOf(tired.review.number, 1);
+    assert.deepEqual([failed?.status, failed?.error], ["failed", "o neoterm reiniciou no meio desta rodada vezes demais"]);
+    const titles = (await messagesOf("duda")).filter((message) => message.meta.delivery?.from === "revisor").map((message) => message.meta.delivery!.title);
+    for (const number of [interrupted.review.expectationNumber, tired.review.expectationNumber, owed.review.expectationNumber]) {
+      assert.ok(titles.some((title) => title.startsWith(`Revisão da expectativa ${number}, rodada 1:`)), `entregue: ${number}`);
+    }
+  });
+
+  it("num grupo, o veredito entra no grupo e acorda quem pediu ali", async () => {
+    const project = projectRepo("projeto-grupo-revisao");
+    const number = await register("caio", project.folder, "no grupo");
+    const commit = project.commit("muda");
+    await t.api("/groups", { body: { slug: "revisoes", folder: project.folder, members: ["caio", "duda"] } });
+    setScript({
+      caio: [call("request_review", { expectation: number, commit, base: project.base, request: "x", tested: "y" }), "caio leu no grupo"],
+      revisor: answer(verdict(commit, 1)),
+    });
+    await t.api("/groups/revisoes/messages", { body: { text: "@caio pede a revisão" } });
+    const group = async () => (await t.api<{ messages: Message[] }>("/groups/revisoes/messages")).body.messages;
+    await waitFor(async () => (await group()).at(-1)?.text === "caio leu no grupo", 15_000);
+    const note = (await group()).find((message) => message.meta.delivery?.from === "revisor");
+    assert.equal(note?.meta.delivery?.title, `Revisão da expectativa ${number}, rodada 1: mudanças (1 bloqueia)`);
+    const wake = fakeCalls().filter((entry) => entry.agent === "caio").at(-1)!;
+    assert.match(wake.prompt, /\[Veredito da revisão \d+, rodada 1: mudanças \(1 bloqueia\)\]/);
+  });
+  it("limite do plano: a rodada espera a renovação, nenhuma outra começa antes, e ela continua na mesma sessão", async () => {
+    const resetAt = new Date(Math.floor((Date.now() + 120 * 60_000) / 60_000) * 60_000);
+    const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "numeric", minute: "2-digit", hour12: true })
+      .format(resetAt)
+      .replace(/[\s\u202f]?([AP]M)/i, (_, half: string) => half.toLowerCase());
+    const limit = `You've hit your 5-hour limit · resets ${clock} (America/Sao_Paulo)`;
+    // As duas revisões no mesmo projeto e commit: o veredito de uma serve à outra, seja qual for a ordem.
+    const shared = projectRepo("projeto-limite");
+    const one = await register("ana", shared.folder, "limite um");
+    const two = await register("bia", shared.folder, "limite dois");
+    const commit = shared.commit("muda");
+    setScript({
+      revisor: [`!erro ${limit}`, answer(verdict(commit, 1)), answer(verdict(commit, 1))],
+      ana: [call("request_review", { expectation: one, commit, base: shared.base, request: "x", tested: "y" }), "ana leu"],
+      bia: [call("request_review", { expectation: two, commit, base: shared.base, request: "x", tested: "y" }), "bia leu"],
+    });
+    const before = reviewerCalls().length;
+    await t.neoterm.chat("ana", "pede");
+    const [reviewOne] = await t.db.select().from(reviews).where(eq(reviews.expectationNumber, one));
+    await waitFor(async () => (await roundOf(reviewOne!.number, 1))?.notBefore !== null && (await roundOf(reviewOne!.number, 1))?.status === "queued");
+    const deferred = await roundOf(reviewOne!.number, 1);
+    assert.equal(deferred?.notBefore?.toISOString(), new Date(resetAt.getTime() + 60_000).toISOString());
+    assert.equal(deferred?.attempts, 0, "o limite não conta como tentativa");
+    // Com o plano no limite, a outra revisão espera também.
+    await t.neoterm.chat("bia", "pede");
+    await t.neoterm.reviews.sweep();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(reviewerCalls().length - before, 1, "nada roda antes da renovação");
+    offsetMs = 3 * 3_600_000;
+    try {
+      await t.neoterm.reviews.sweep();
+      await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "ana leu", 30_000);
+      await waitFor(async () => (await messagesOf("bia")).at(-1)?.text === "bia leu", 30_000);
+    } finally {
+      offsetMs = 0;
+    }
+    const calls = reviewerCalls().slice(before);
+    const resumed = calls.find((entry) => argOf(entry, "--resume") === argOf(calls[0]!, "--session-id"));
+    assert.ok(resumed, "a rodada continua na mesma sessão");
+    assert.match(resumed.prompt, /^A rodada 1 desta revisão foi interrompida/);
+    assert.equal((await roundOf(reviewOne!.number, 1))?.status, "done");
+  });
+
+});
+
+describe("a ferramenta e a migration", () => {
+  it("a ferramenta aparece no prompt dos agentes e diz quando usar", () => {
+    const tools = neotermTools({ db: t.db, bus: t.neoterm.core.bus, review: async () => "" });
+    const tool = tools.find((entry) => entry.name === "request_review")!;
+    assert.match(tool.description, /depois de implementar e testar/);
+    assert.match(tool.description, /não peça de novo/);
+    const system = fakeCalls().filter((entry) => entry.agent === "ana").at(-1)!.system;
+    assert.match(system, /- request_review: depois de implementar e testar, pede a revisão do commit/);
+  });
+
+  it("a migration só cria as tabelas das revisões e das rodadas, com os índices delas", () => {
+    const migration = readFileSync(new URL("../drizzle/0004_revisoes.sql", import.meta.url), "utf8");
+    const statements = migration.split("--> statement-breakpoint").map((statement) => statement.trim()).filter(Boolean);
+    for (const statement of statements) {
+      assert.match(statement, /^CREATE (TABLE `(reviews|review_rounds)`|INDEX `review_rounds_\w+`|UNIQUE INDEX `(review_rounds|reviews)_\w+`)/, statement);
+    }
+  });
+});

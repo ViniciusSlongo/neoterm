@@ -5,6 +5,7 @@ import type { Database } from "../db/client.ts";
 import type { EventBus } from "../events.ts";
 import { AskRefused, type AskResult } from "../agents/ask.ts";
 import { describeVersion, ExpectationRefused, getVersion, getExpectation, registerExpectation, reviseExpectation } from "../review/expectations.ts";
+import { ReviewRefused } from "../review/reviews.ts";
 import { FollowupRefused, scheduleFollowup } from "../routines/followups.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import {
@@ -35,7 +36,8 @@ async function asAnswer<T>(work: () => Promise<T>): Promise<T> {
       error instanceof FollowupRefused ||
       error instanceof MemoryRefused ||
       error instanceof AskRefused ||
-      error instanceof ExpectationRefused
+      error instanceof ExpectationRefused ||
+      error instanceof ReviewRefused
     ) {
       throw new ToolRefusal(`Não deu: ${error.message}.`);
     }
@@ -49,6 +51,11 @@ export function neotermTools(deps: {
   now?: () => Date;
   /** Consultar outro agente; quem monta o motor liga, porque precisa dos turnos. */
   ask?: (caller: ToolCaller, to: string, question: string) => Promise<AskResult>;
+  /** Pedir revisão (src/review/reviews.ts); devolve a resposta para o agente. */
+  review?: (
+    caller: ToolCaller,
+    input: { expectation: number; commit: string; base: string; request: string; tested: string; folder?: string },
+  ) => Promise<string>;
 }): ToolDefinition[] {
   const { db, bus } = deps;
   const now = deps.now ?? (() => new Date());
@@ -248,6 +255,27 @@ export function neotermTools(deps: {
           ].join("\n");
         }),
     },
+    ...(deps.review
+      ? [
+          {
+            name: "request_review",
+            description:
+              "Pede a revisão de um commit, depois de implementar e testar: o revisor roda numa sessão própria, na pasta da expectativa, com a skill hw:revisao, e confere o commit contra a expectativa registrada (register_expectation). A chamada volta na hora; o veredito chega depois nesta conversa e você é acordado para continuar: não peça de novo. Para a rodada seguinte, depois de corrigir, chame de novo com a mesma expectativa: o revisor continua na mesma sessão, com o veredito anterior. Não mande sua opinião sobre o resultado.",
+            schema: z.object({
+              expectation: z.number().int().min(1).describe("O número da expectativa registrada"),
+              commit: z.string().min(1).describe("O commit a revisar"),
+              base: z.string().min(1).describe("O commit base, ou a branch de origem"),
+              request: z.string().min(1).describe("O pedido original da tarefa, nas palavras de quem pediu"),
+              tested: z.string().min(1).describe("Como você testou: comandos, resultados, o que não deu para testar"),
+              folder: z.string().optional().describe("A pasta do projeto; se mandar, tem que ser a da expectativa"),
+            }),
+            run: (caller: ToolCaller, args: Record<string, unknown>) =>
+              asAnswer(() =>
+                deps.review!(caller, args as { expectation: number; commit: string; base: string; request: string; tested: string; folder?: string }),
+              ),
+          } satisfies ToolDefinition,
+        ]
+      : []),
     {
       name: "remember",
       description:

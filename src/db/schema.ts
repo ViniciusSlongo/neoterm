@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { ExpectationItem } from "../review/expectation-text.ts";
+import type { Verdict } from "../review/verdict.ts";
 
 /*
  * O banco (SQLite, um arquivo em ~/.neoterm/neoterm.db) guarda o que o sistema registra:
@@ -342,6 +343,82 @@ export const expectationVersions = sqliteTable(
     createdAt: createdAt(),
   },
   (table) => [primaryKey({ columns: [table.number, table.version] })],
+);
+
+/**
+ * A revisão de uma tarefa (src/review/reviews.ts): uma por expectativa, com a sessão do revisor no
+ * Claude Code, retomada a cada rodada. A pasta é a da expectativa, e é nela que o revisor trabalha
+ * (a mesma pasta em todas as rodadas: o Claude Code guarda a sessão pela pasta de trabalho).
+ */
+export const reviews = sqliteTable("reviews", {
+  number: integer("number").primaryKey({ autoIncrement: true }),
+  expectationNumber: integer("expectation_number")
+    .notNull()
+    .unique()
+    .references(() => expectations.number),
+  /** Quem pediu: o autor da expectativa, que recebe o veredito. */
+  agentId: text("agent_id").notNull(),
+  agentSlug: text("agent_slug").notNull(),
+  folder: text("folder").notNull(),
+  /** A sessão do revisor; muda só se a anterior sumir. */
+  sessionId: text("session_id").notNull(),
+  /** A sessão chegou a existir (o Claude Code começou): a próxima vez a retoma, em vez de criá-la. */
+  sessionStarted: flag("session_started").notNull().default(false),
+  createdAt: createdAt(),
+});
+
+export type ReviewRoundStatus = "queued" | "running" | "done" | "failed";
+
+/**
+ * Uma rodada: o commit pedido, a versão da expectativa daquela hora, o que o autor mandou, e como
+ * terminou. `delivery` é o mesmo ciclo das consultas: o veredito devido sobrevive a um restart.
+ */
+export const reviewRounds = sqliteTable(
+  "review_rounds",
+  {
+    reviewNumber: integer("review_number")
+      .notNull()
+      .references(() => reviews.number, { onDelete: "cascade" }),
+    round: integer("round").notNull(),
+    expectationVersion: integer("expectation_version").notNull(),
+    commit: text("commit").notNull(),
+    base: text("base").notNull(),
+    request: text("request").notNull(),
+    tested: text("tested").notNull(),
+    /** A conversa em que o autor pediu esta rodada: é ali que o veredito entra. */
+    conversationId: text("conversation_id").notNull(),
+    /** Quem pediu estava num turno que só avisa: o turno que o acorda também só avisa. */
+    readOnly: flag("read_only").notNull().default(false),
+    status: text("status").$type<ReviewRoundStatus>().notNull().default("queued"),
+    /** Quantas vezes começou: um restart no meio conta uma. */
+    attempts: integer("attempts").notNull().default(0),
+    /** Parou no limite do plano: volta a rodar só depois disto. */
+    notBefore: at("not_before"),
+    /** O pedido desta rodada já está na sessão do revisor: uma nova tentativa só manda continuar. */
+    promptSent: flag("prompt_sent").notNull().default(false),
+    /** A resposta final do revisor (o resumo e o bloco), guardada logo que chega: um restart não repete a revisão. */
+    output: text("output"),
+    /** O bloco veio errado e o neoterm já pediu a correção (uma vez só). */
+    correctionAsked: flag("correction_asked").notNull().default(false),
+    verdict: text("verdict", { mode: "json" }).$type<Verdict>(),
+    /** Do veredito, para as consultas das Partes 3 e 4. */
+    verdictStatus: text("verdict_status").$type<"aprovado" | "mudancas">(),
+    blockers: integer("blockers"),
+    error: text("error"),
+    delivery: text("delivery").$type<ConsultDelivery>().notNull().default("none"),
+    createdAt: createdAt(),
+    startedAt: at("started_at"),
+    finishedAt: at("finished_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.reviewNumber, table.round] }),
+    index("review_rounds_status_idx").on(table.status, table.createdAt),
+    index("review_rounds_commit_idx").on(table.commit, table.verdictStatus),
+    // Uma rodada pendente por revisão: a sessão do revisor é uma só.
+    uniqueIndex("review_rounds_pending_unique")
+      .on(table.reviewNumber)
+      .where(sql`status in ('queued', 'running')`),
+  ],
 );
 
 /** O que precisa da pessoa: um acesso pedido, uma rotina com problema, um grupo esperando. */

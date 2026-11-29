@@ -8,7 +8,7 @@ import { type MessagePart, messages, type RunTrigger, runs, type SubagentTask } 
 import type { EventBus, Scope, TurnEvent } from "../events.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import type { AgentRow } from "../store/conversations.ts";
-import { ClaudeError, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
+import { ClaudeError, type ClaudeEvent, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
 
 export type { TurnEvent } from "../events.ts";
 
@@ -293,28 +293,11 @@ export class TurnEngine {
    * mensagem na fila): a entrada fecha e o processo sai.
    */
   async #stream(turn: ClaudeTurn, recorder: TurnRecorder, input: TurnInput): Promise<void> {
-    let idle = false;
-    let queued = 0;
-    // Se alguma mensagem já teve resposta. Ao retomar uma sessão, o Claude Code pode antes tratar o
-    // aviso de um subagente que morreu com o processo anterior, num turno interno que também termina
-    // num resultado; esse resultado não responde a ninguém, e o turno não acaba nele.
-    let answered = false;
-    // Os subagentes rodando, pelo id da tarefa. Pega também os retomados com SendMessage, cujos eventos
-    // vêm com o id do SendMessage, e não com o de um Agent deste turno.
-    const agents = new Set<string>();
-    // Um subagente terminou com o agente parado: o Claude Code acorda o agente para continuar. Se não
-    // acordar em 2 minutos, acabou.
-    let wake: ReturnType<typeof setTimeout> | undefined;
-    const settle = () => {
-      if (!idle || !answered) return;
-      if (input.pending.length === 0 && queued === 0 && agents.size === 0) input.finish();
-    };
+    const settler = new TurnSettler(input);
     try {
       for await (const event of runClaude(turn)) {
         switch (event.type) {
           case "init":
-            if (wake) clearTimeout(wake);
-            idle = false;
             await recorder.onInit();
             break;
           case "text":
@@ -326,17 +309,9 @@ export class TurnEngine {
           case "tool_result":
             recorder.onToolResult(event);
             break;
-          case "task": {
-            const before = agents.size;
+          case "task":
             recorder.onTask(event);
-            if (event.taskId && event.phase === "started" && event.taskType === "local_agent") agents.add(event.taskId);
-            if (event.taskId && event.phase === "done") agents.delete(event.taskId);
-            if (idle && before > 0 && agents.size === 0) {
-              if (wake) clearTimeout(wake);
-              wake = setTimeout(() => answered && input.finish(), FOLLOW_UP_WAIT_MS);
-            }
             break;
-          }
           case "plan_usage":
             this.#bus.emit({ type: "plan_usage", usage: event.usage });
             break;
@@ -344,22 +319,81 @@ export class TurnEngine {
             recorder.compacted();
             break;
           case "injected":
-            idle = false;
             await recorder.onInjected(event.text);
             break;
           case "result":
             if (!event.ok) throw new Error(event.text || "o Claude não terminou a resposta");
             await recorder.saveResponse(event.text, event.context);
-            if (!event.internal) answered = true;
-            idle = true;
-            queued = event.queued ?? 0;
-            settle();
             break;
         }
+        settler.see(event);
       }
     } finally {
-      if (wake) clearTimeout(wake);
+      settler.dispose();
     }
+  }
+}
+
+/**
+ * Quando um turno acabou: o agente está parado (respondeu), sem mensagem na fila e sem subagente
+ * rodando. Aí a entrada fecha e o Claude Code sai. Quem roda um turno passa cada evento por aqui,
+ * depois de tratá-lo.
+ */
+export class TurnSettler {
+  readonly #input: TurnInput;
+  #idle = false;
+  #queued = 0;
+  // Se alguma mensagem já teve resposta. Ao retomar uma sessão, o Claude Code pode antes tratar o
+  // aviso de um subagente que morreu com o processo anterior, num turno interno que também termina
+  // num resultado; esse resultado não responde a ninguém, e o turno não acaba nele.
+  #answered = false;
+  // Os subagentes rodando, pelo id da tarefa. Pega também os retomados com SendMessage, cujos eventos
+  // vêm com o id do SendMessage, e não com o de um Agent deste turno.
+  readonly #agents = new Set<string>();
+  // Um subagente terminou com o agente parado: o Claude Code acorda o agente para continuar. Se não
+  // acordar em 2 minutos, acabou.
+  #wake: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(input: TurnInput) {
+    this.#input = input;
+  }
+
+  see(event: ClaudeEvent): void {
+    switch (event.type) {
+      case "init":
+        this.#clearWake();
+        this.#idle = false;
+        break;
+      case "injected":
+        this.#idle = false;
+        break;
+      case "task": {
+        const before = this.#agents.size;
+        if (event.taskId && event.phase === "started" && event.taskType === "local_agent") this.#agents.add(event.taskId);
+        if (event.taskId && event.phase === "done") this.#agents.delete(event.taskId);
+        if (this.#idle && before > 0 && this.#agents.size === 0) {
+          this.#clearWake();
+          this.#wake = setTimeout(() => this.#answered && this.#input.finish(), FOLLOW_UP_WAIT_MS);
+        }
+        break;
+      }
+      case "result":
+        if (!event.ok) break;
+        if (!event.internal) this.#answered = true;
+        this.#idle = true;
+        this.#queued = event.queued ?? 0;
+        if (this.#answered && this.#input.pending.length === 0 && this.#queued === 0 && this.#agents.size === 0) this.#input.finish();
+        break;
+    }
+  }
+
+  dispose(): void {
+    this.#clearWake();
+  }
+
+  #clearWake(): void {
+    if (this.#wake) clearTimeout(this.#wake);
+    this.#wake = undefined;
   }
 }
 

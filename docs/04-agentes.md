@@ -75,6 +75,11 @@ Antes de uma tarefa que vai terminar em commit, o agente registra a expectativa 
 ele grava uma versão nova com `revise_expectation`, dizendo o que mudou, por quê e quem pediu.
 `get_expectation` mostra o texto e o histórico.
 
+Depois de implementar e testar, o agente pede a revisão do commit com `request_review`. O revisor
+trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, e o veredito chega na
+conversa do agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
+duas revisões rodam ao mesmo tempo.
+
 ## Subagentes
 
 Quando o agente divide o trabalho em subagentes (a ferramenta Agent do Claude Code), cada um aparece

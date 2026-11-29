@@ -149,6 +149,28 @@ O relatório sai em PDF.
     ]);
   });
 
+  it("a cerca de fora, aberta antes das seções, não desliga a conferência depois dela; os blocos de dentro continuam blocos", () => {
+    const inside = "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. rodar:\n```sh\n# cria o banco\nnpm run db\n```\n\n**Fora de escopo.** a";
+    // As regras ficam depois da cerca de fora: continuam conferidas.
+    const after = parseExpectation(`A expectativa:\n\`\`\`markdown\n${inside}\n\`\`\`\n\n**Regras de negócio.**\n- Desconto de 10% para clientes antigos.\n`);
+    assert.deepEqual(after.ok ? [] : after.problems, ['regra de negócio sem fonte: "Desconto de 10% para clientes antigos."']);
+    const wrapped = parseExpectation(`A expectativa:\n\`\`\`markdown\n${inside}\n\`\`\``);
+    assert.ok(wrapped.ok, wrapped.ok ? "" : wrapped.problems.join("; "));
+    assert.match(wrapped.value.items[0]!.verify!, /# cria o banco/);
+    assert.equal(wrapped.value.outOfScope, "a");
+  });
+
+  it("um item cuja última linha termina com \"(pendente: …)\" é pendente", () => {
+    const parsed = parseExpectation(
+      "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. Prazo de recurso:\n  - vence em 15 dias úteis;\n  - o sábado conta (pendente: a pessoa confirma?)\n- E2. Outro.\n\n**Como verificar.**\n- E2. teste.\n\n**Fora de escopo.** a",
+    );
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.problems.join("; "));
+    assert.deepEqual(parsed.value.items.map((item) => [item.id, item.pending]), [
+      ["E1", true],
+      ["E2", false],
+    ]);
+  });
+
   it("uma frase antes do bloco de código, ou espaço depois da linguagem, não esconde as seções", () => {
     const sections = "**Objetivo.** x\n\n**Resultados esperados.**\n- E1. y\n\n**Como verificar.**\n- E1. z\n\n**Fora de escopo.** a\n\n**Regras de negócio.** Nenhuma.";
     assert.ok(parseExpectation(`A expectativa:\n\n\`\`\`markdown\n${sections}\n\`\`\``).ok);

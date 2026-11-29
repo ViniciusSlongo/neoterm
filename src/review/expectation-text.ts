@@ -55,7 +55,7 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
   const problems: string[] = [];
   let current: Section | undefined;
   let fenced = false;
-  for (const line of unfence(text.replace(/\r\n?/g, "\n")).split("\n")) {
+  for (const line of unwrap(unfence(text.replace(/\r\n?/g, "\n")).split("\n"))) {
     // Dentro de um bloco de código numa seção (um comando em "Como verificar"), nada é título.
     if (current && FENCE.test(line)) fenced = !fenced;
     const header = fenced ? null : SECTION_LINE.exec(line);
@@ -99,7 +99,8 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
       problems.push(`${id} aparece duas vezes em "Resultados esperados"`);
       continue;
     }
-    items.push({ id, expected: block.text, verify: null, pending: PENDING.test(block.text.split("\n")[0]!) });
+    // No começo do item, ou no fim da última linha dele.
+    items.push({ id, expected: block.text, verify: null, pending: PENDING.test(block.text) });
   }
   if (sections.has("results") && items.length === 0) problems.push(`nenhum item "- E1. …" em "Resultados esperados"`);
 
@@ -132,6 +133,19 @@ export function parseExpectation(text: string): { ok: true; value: ParsedExpecta
 function unfence(text: string): string {
   const fenced = /^\s*```[\w-]*[ \t]*\n([\s\S]*?)\n```\s*$/.exec(text);
   return fenced ? fenced[1]! : text;
+}
+
+/**
+ * A cerca aberta antes da primeira seção (uma frase antes do bloco, por exemplo) embrulha o texto:
+ * ela e a última cerca sem linguagem, depois das seções, saem. As cercas entre elas são blocos.
+ */
+function unwrap(lines: string[]): string[] {
+  const first = lines.findIndex((line) => SECTION_LINE.test(line));
+  const opener = lines.findIndex((line) => FENCE.test(line));
+  if (first < 0 || opener < 0 || opener > first) return lines;
+  const closer = lines.findLastIndex((line) => /^\s*```\s*$/.test(line));
+  if (closer < first) return lines;
+  return lines.filter((_, index) => index !== opener && index !== closer);
 }
 
 /** "E1 a E3", "E1, E2 e E4": os ids juntos, para as respostas. */

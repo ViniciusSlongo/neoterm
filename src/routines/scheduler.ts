@@ -1,5 +1,4 @@
 import { and, asc, eq, inArray, lte } from "drizzle-orm";
-import type { Consults } from "../agents/ask.ts";
 import type { Core } from "../core.ts";
 import { errorMessage } from "../db/client.ts";
 import { followups, messages, routines, runs } from "../db/schema.ts";
@@ -7,8 +6,8 @@ import type { RoutineRunner } from "./runner.ts";
 import { nextOccurrence } from "./schedule.ts";
 
 /*
- * O relógio das rotinas: a cada 30 segundos, o que venceu é disparado. Na mesma passada, a fila das
- * consultas entre agentes anda (a que esperava a renovação do plano volta a rodar).
+ * O relógio das rotinas: a cada 30 segundos, o que venceu é disparado. Na mesma passada, as filas das
+ * consultas entre agentes e das revisões andam (a que esperava a renovação do plano volta a rodar).
  *
  * HORÁRIOS PERDIDOS SÃO PULADOS, NÃO REPETIDOS (do OpenBot). O próximo horário de uma rotina é uma
  * marca, não uma fila. Se o motor ficou desligado, a rotina não deve todas as vezes que perdeu:
@@ -29,14 +28,15 @@ export type TickResult = { fired: string[]; skipped: string[]; followups: string
 export class Scheduler {
   readonly #core: Core;
   readonly #runner: RoutineRunner;
-  readonly #consults: Consults;
+  /** As filas que andam na mesma passada: as consultas entre agentes e as revisões. */
+  readonly #queues: readonly { sweep(): Promise<void> }[];
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
 
-  constructor(core: Core, runner: RoutineRunner, consults: Consults) {
+  constructor(core: Core, runner: RoutineRunner, queues: readonly { sweep(): Promise<void> }[] = []) {
     this.#core = core;
     this.#runner = runner;
-    this.#consults = consults;
+    this.#queues = queues;
   }
 
   start(): void {
@@ -108,7 +108,7 @@ export class Scheduler {
         });
       }
       if (result.fired.length + result.skipped.length + result.followups.length > 0) bus.changed("routines");
-      await this.#consults.sweep();
+      for (const queue of this.#queues) await queue.sweep();
     } finally {
       this.#ticking = false;
     }
