@@ -34,7 +34,10 @@ export class Neoterm {
   #planUsage: PlanUsage | null = null;
   readonly #startedAt = new Date();
 
-  constructor(db: ReturnType<typeof connect>["db"], options: { now?: () => Date; askWaitMs?: number; idleMs?: number } = {}) {
+  constructor(
+    db: ReturnType<typeof connect>["db"],
+    options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number } = {},
+  ) {
     const bus = new EventBus();
     const now = options.now ?? (() => new Date());
     this.hub = new McpHub(
@@ -64,6 +67,7 @@ export class Neoterm {
     this.reviews = new Reviews(this.core, {
       deliver: (delivery) => deliver(this.core, this.groups, delivery),
       planUsage: () => this.#planUsage,
+      ...(options.reviewTurnMs !== undefined ? { turnLimitMs: options.reviewTurnMs } : {}),
     });
     this.routines = new RoutineRunner(this.core, this.groups);
     this.scheduler = new Scheduler(this.core, this.routines, [this.consults, this.reviews]);

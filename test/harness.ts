@@ -45,7 +45,7 @@ const { createAgent } = await import("../src/agents/identity.ts");
 
 export type TestNeoterm = Awaited<ReturnType<typeof startNeoterm>>;
 
-export async function startNeoterm(options: { now?: () => Date; askWaitMs?: number; idleMs?: number } = {}) {
+export async function startNeoterm(options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number } = {}) {
   const connection = connect();
   await applyMigrations(connection);
   const neoterm = new Neoterm(connection.db, options);

@@ -75,24 +75,48 @@ export function findingStatements(db: Database, round: Pick<Round, "reviewNumber
   return statements;
 }
 
+/** O que ficou fora do registro numa rodada por não ter id: achados e entradas de "anteriores". */
+export type Unkeyed = { review: number; round: number; findings: number; previous: number };
+
 /**
  * Ao ligar: as rodadas que terminaram com veredito e ainda não foram para o registro (as de antes
  * dele existir, ou as de um motor que caiu entre terminar e registrar), na ordem de cada revisão.
+ * Os vereditos de antes podem ter achados sem id, que ficam de fora: cada rodada assim deixa uma
+ * linha no log do motor, e volta na lista.
  */
-export async function recordPending(db: Database): Promise<number> {
+export async function recordPending(db: Database): Promise<Unkeyed[]> {
   const pending = await db
     .select()
     .from(reviewRounds)
     .where(and(eq(reviewRounds.status, "done"), eq(reviewRounds.findingsRecorded, false)))
     .orderBy(asc(reviewRounds.reviewNumber), asc(reviewRounds.round));
+  const unkeyed: Unkeyed[] = [];
   for (const round of pending) {
     const mark = db
       .update(reviewRounds)
       .set({ findingsRecorded: true })
       .where(and(eq(reviewRounds.reviewNumber, round.reviewNumber), eq(reviewRounds.round, round.round), eq(reviewRounds.findingsRecorded, false)));
     await db.batch([mark, ...findingStatements(db, round)]);
+    const missing = {
+      review: round.reviewNumber,
+      round: round.round,
+      findings: (round.verdict?.achados ?? []).filter((finding) => !finding.id?.trim()).length,
+      previous: (round.verdict?.anteriores ?? []).filter((entry) => !entry.id?.trim()).length,
+    };
+    if (missing.findings + missing.previous === 0) continue;
+    unkeyed.push(missing);
+    console.error(unkeyedText(missing));
   }
-  return pending.length;
+  return unkeyed;
+}
+
+/** "registro dos achados: revisão 3, rodada 1: 2 achados sem id ficaram fora do registro; 1 entrada de "anteriores" sem id ficou de fora" */
+export function unkeyedText(missing: Unkeyed): string {
+  const parts = [
+    missing.findings === 1 ? "1 achado sem id ficou fora do registro" : missing.findings ? `${missing.findings} achados sem id ficaram fora do registro` : "",
+    missing.previous === 1 ? '1 entrada de "anteriores" sem id ficou de fora' : missing.previous ? `${missing.previous} entradas de "anteriores" sem id ficaram de fora` : "",
+  ].filter(Boolean);
+  return `registro dos achados: revisão ${missing.review}, rodada ${missing.round}: ${parts.join("; ")}`;
 }
 
 /** Os achados de uma revisão: os abertos primeiro, depois na ordem dos ids (A2 antes de A10). */

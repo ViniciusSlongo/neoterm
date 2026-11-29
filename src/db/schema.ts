@@ -409,7 +409,10 @@ export const reviewRounds = sqliteTable(
     promptSent: flag("prompt_sent").notNull().default(false),
     /** A resposta final do revisor (o resumo e o bloco), guardada logo que chega: um restart não repete a revisão. */
     output: text("output"),
-    /** O bloco veio errado e o neoterm já pediu a correção (uma vez só). */
+    /**
+     * O bloco veio errado, e a correção foi pedida e respondida (uma vez só). Vai junto com a resposta
+     * corrigida: pedida e sem resposta (o motor parou ou caiu), ela é pedida de novo.
+     */
     correctionAsked: flag("correction_asked").notNull().default(false),
     /** Os achados do veredito já foram para o registro (review_findings). Ao ligar, o que faltar entra, na ordem. */
     findingsRecorded: flag("findings_recorded").notNull().default(false),

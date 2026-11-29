@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { render } from "ink-testing-library";
 import { createElement as h } from "react";
 import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
@@ -257,6 +257,61 @@ describe("as rodadas que terminaram antes do registro", () => {
     } finally {
       await restarted.close();
     }
+  });
+
+  it("os achados e as entradas de anteriores sem id ficam de fora, e cada rodada assim deixa uma linha no log do motor", async () => {
+    const lia = await ensureAgentRow(t.db, "lia");
+    const conversation = await mainConversation(t.db, lia.id);
+    const review = async (title: string) => {
+      const [expectation] = await t.db.insert(expectations).values({ title, folder: makeFolder(`projeto-${title}`), agentId: lia.id, agentSlug: "lia" }).returning();
+      const [row] = await t.db
+        .insert(reviews)
+        .values({ expectationNumber: expectation!.number, agentId: lia.id, agentSlug: "lia", folder: expectation!.folder, sessionId: crypto.randomUUID() })
+        .returning();
+      return row!.number;
+    };
+    const commit = "b".repeat(40);
+    const done = (reviewNumber: number, n: number, value: Record<string, unknown>) => ({
+      reviewNumber,
+      round: n,
+      expectationVersion: 1,
+      commit,
+      base: commit,
+      request: "x",
+      tested: "y",
+      conversationId: conversation.id,
+      status: "done" as const,
+      verdict: value as never,
+      verdictStatus: "mudancas" as const,
+      blockers: 1,
+      delivery: "done" as const,
+      findingsRecorded: false,
+      finishedAt: new Date(Date.now() - (3 - n) * 60_000),
+    });
+    const loose = await review("sem-id");
+    const keyed = await review("com-id");
+    await t.db.insert(reviewRounds).values([
+      done(loose, 1, verdict(commit, 1, { achados: [{ id: "A1", nivel: "bloqueia", achado: "com id" }, { nivel: "bloqueia", achado: "sem id" }, { nivel: "sugestao", achado: "outro sem id" }] })),
+      done(loose, 2, verdict(commit, 2, { achados: [{ nivel: "sugestao", achado: "ainda sem id" }], anteriores: [{ achado: "com id", resolvido: true }, { achado: "sem id", resolvido: false }] })),
+      done(keyed, 1, verdict(commit, 1, { achados: [{ id: "A1", nivel: "bloqueia", achado: "tudo com id" }], anteriores: [] })),
+    ]);
+
+    const logged = mock.method(console, "error", () => {});
+    const restarted = await startNeoterm();
+    try {
+      await restarted.neoterm.reviews.recover();
+    } finally {
+      logged.mock.restore();
+      await restarted.close();
+    }
+    const lines = logged.mock.calls.map((entry) => String(entry.arguments[0])).filter((line) => line.startsWith("registro dos achados:"));
+    assert.deepEqual(lines, [
+      `registro dos achados: revisão ${loose}, rodada 1: 2 achados sem id ficaram fora do registro`,
+      `registro dos achados: revisão ${loose}, rodada 2: 1 achado sem id ficou fora do registro; 2 entradas de "anteriores" sem id ficaram de fora`,
+    ]);
+    // O que tinha id entrou; o "anteriores" sem id não fechou o A1 como resolvido: ele sumiu do veredito, e fecha como não repetido.
+    assert.deepEqual((await findingsOf(loose)).map((row) => [row.findingId, row.status, row.closedRound]), [["A1", "dropped", 2]]);
+    assert.deepEqual((await findingsOf(keyed)).map((row) => [row.findingId, row.status]), [["A1", "open"]]);
   });
 });
 

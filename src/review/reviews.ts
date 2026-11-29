@@ -13,6 +13,7 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
+import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
 import { conversationById } from "../store/conversations.ts";
 import { type Expectation, type ExpectationVersion, ExpectationRefused, getExpectation, getVersion } from "./expectations.ts";
@@ -46,10 +47,17 @@ import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
  *
  * O COMMIT APROVADO FICA REGISTRADO na rodada que o aprovou (approvalOf): é o que a trava de push dos
  * agentes confere (src/runner/push-gate.ts).
+ *
+ * CADA TURNO DO REVISOR TEM TETO (REVIEW_TURN_LIMIT_MS). Parado, sem nada no fluxo, o runClaude já o
+ * encerra em 20 min; o teto pega o revisor que não para de trabalhar, que seguraria a vaga e gastaria
+ * o plano sem fim. Estourou, o processo morre e a rodada falha, mesmo que ele já tenha respondido algo:
+ * só vale o veredito de um turno que terminou.
  */
 
 export const REVIEWS_AT_ONCE = 2;
 export const REVIEW_ATTEMPTS = 3;
+/** O teto de um turno do revisor. As revisões medidas levaram de 5 a 47 min; a pessoa pode mudar. */
+export const REVIEW_TURN_LIMIT_MS = 2 * 3_600_000;
 /** Quantas rodadas seguidas sem aprovação levam a decisão para a pessoa. */
 export const ROUNDS_BEFORE_PERSON = 3;
 
@@ -88,6 +96,7 @@ export class Reviews {
   readonly #core: Core;
   readonly #deliver: (delivery: Delivery) => Promise<unknown>;
   readonly #planUsage: () => PlanUsage | null;
+  readonly #turnLimitMs: number;
   /** As rodadas que este motor está rodando ("revisão:rodada"). */
   readonly #active = new Set<string>();
   readonly #aborts = new Set<AbortController>();
@@ -97,10 +106,19 @@ export class Reviews {
   #again = false;
   #stopped = false;
 
-  constructor(core: Core, options: { deliver: (delivery: Delivery) => Promise<unknown>; planUsage?: () => PlanUsage | null }) {
+  constructor(
+    core: Core,
+    options: {
+      deliver: (delivery: Delivery) => Promise<unknown>;
+      planUsage?: () => PlanUsage | null;
+      /** O teto de um turno do revisor; sem isto, REVIEW_TURN_LIMIT_MS (os testes encurtam). */
+      turnLimitMs?: number;
+    },
+  ) {
     this.#core = core;
     this.#deliver = options.deliver;
     this.#planUsage = options.planUsage ?? (() => null);
+    this.#turnLimitMs = options.turnLimitMs ?? REVIEW_TURN_LIMIT_MS;
   }
 
   /** O pedido do autor. Devolve o texto da resposta; recusa com ReviewRefused. */
@@ -334,15 +352,12 @@ export class Reviews {
     }
     let read = readVerdict(text, context);
     if (!read.ok && !round.correctionAsked) {
-      await db.update(reviewRounds).set({ correctionAsked: true }).where(this.#key(round));
+      // A marca vai junto com a resposta corrigida, numa escrita só: se o turno parar, ou o motor cair,
+      // antes de ela chegar, a correção é pedida de novo da próxima vez.
       const answer = await turn(correctionPrompt(read.problems, round), false);
-      if (answer.kind !== "answer") {
-        // A correção não chegou a ser respondida: na próxima vez, pede de novo.
-        await db.update(reviewRounds).set({ correctionAsked: false }).where(this.#key(round));
-        return this.#stopTurn(round, answer);
-      }
+      if (answer.kind !== "answer") return this.#stopTurn(round, answer);
       text = answer.text;
-      await db.update(reviewRounds).set({ output: text }).where(this.#key(round));
+      await db.update(reviewRounds).set({ output: text, correctionAsked: true }).where(this.#key(round));
       read = readVerdict(text, context);
     }
     await this.#finish(round, read.ok ? { verdict: read.verdict } : { error: `o revisor não entregou um veredito válido: ${read.problems.join("; ")}` });
@@ -371,6 +386,11 @@ export class Reviews {
     const session = current ?? review;
     const abort = new AbortController();
     this.#aborts.add(abort);
+    let overtime = false;
+    const limit = setTimeout(() => {
+      overtime = true;
+      abort.abort();
+    }, this.#turnLimitMs);
     const input = new TurnInput({ injectable: false });
     const settler = new TurnSettler(input);
     let text = "";
@@ -412,6 +432,8 @@ export class Reviews {
       }
     } catch (error) {
       if (this.#stopped) return { kind: "stopped" };
+      // Estourou o teto: o processo morreu no meio. O que ele tiver respondido antes não vale.
+      if (overtime) return { kind: "error", error: `o revisor passou de ${duration(this.#turnLimitMs)} neste turno e foi encerrado` };
       // A sessão sumiu (o histórico do Claude Code foi apagado): abre outra, para o pedido inteiro.
       if (error instanceof ClaudeError && !error.started && session.sessionStarted) {
         await db.update(reviews).set({ sessionId: crypto.randomUUID(), sessionStarted: false }).where(eq(reviews.number, session.number));
@@ -421,6 +443,7 @@ export class Reviews {
       }
       return { kind: "error", error: errorMessage(error) };
     } finally {
+      clearTimeout(limit);
       settler.dispose();
       input.close();
       this.#aborts.delete(abort);
