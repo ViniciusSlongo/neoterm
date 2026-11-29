@@ -81,6 +81,25 @@ trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, e o
 conversa do agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
 duas revisões rodam ao mesmo tempo.
 
+Na terceira rodada seguida sem aprovação (com mudanças ou com falha), a decisão é sua: a revisão
+aparece em **precisa de você**, e o agente é avisado para não pedir outra rodada antes de você
+decidir. A contagem recomeça depois de uma rodada aprovada, e a aprovada fecha o item.
+`get_expectation` mostra as rodadas e o commit aprovado.
+
+## Trava de push
+
+O git dos agentes só sobe o commit aprovado numa revisão do neoterm. O push de um commit sem
+aprovação é recusado, e a mensagem diz ao agente o que fazer. O seu push manual passa.
+
+- Vale para todo processo que o motor abre para um agente, e para o que ele rodar. A trava vai no
+  ambiente do processo (um hook pre-push pela configuração do git); nada é gravado nos repositórios,
+  e os hooks deles continuam rodando.
+- Apagar um ramo remoto passa; uma tag vale pelo commit em que aponta.
+- Com o motor fora do ar, nada sobe: sem confirmar a aprovação, a trava recusa.
+- Precisa de um git que rode hooks pela configuração (`hook.<nome>.event`). Se o git da máquina não
+  rodar, o motor avisa em **precisa de você** ao ligar.
+- É contra engano, não contra quem quer burlar: `git push --no-verify` passa por cima.
+
 ## Subagentes
 
 Quando o agente divide o trabalho em subagentes (a ferramenta Agent do Claude Code), cada um aparece

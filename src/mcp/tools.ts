@@ -5,7 +5,7 @@ import type { Database } from "../db/client.ts";
 import type { EventBus } from "../events.ts";
 import { AskRefused, type AskResult } from "../agents/ask.ts";
 import { describeVersion, ExpectationRefused, getVersion, getExpectation, registerExpectation, reviseExpectation } from "../review/expectations.ts";
-import { ReviewRefused } from "../review/reviews.ts";
+import { describeReview, ReviewRefused } from "../review/reviews.ts";
 import { FollowupRefused, scheduleFollowup } from "../routines/followups.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import {
@@ -231,7 +231,7 @@ export function neotermTools(deps: {
     {
       name: "get_expectation",
       description:
-        "Lê uma expectativa registrada: o texto da versão atual (ou de uma versão pedida) e o histórico das mudanças, com o que mudou, por quê e quem pediu. Use ao retomar uma tarefa ou para conferir a expectativa de uma revisão.",
+        "Lê uma expectativa registrada: o texto da versão atual (ou de uma versão pedida), o histórico das mudanças (o que mudou, por quê e quem pediu) e as rodadas da revisão, com o commit aprovado. Use ao retomar uma tarefa ou para conferir a expectativa de uma revisão.",
       schema: z.object({
         expectation: z.number().int().min(1).describe("O número da expectativa"),
         version: z.number().int().min(1).optional().describe("Uma versão; sem isto, a atual"),
@@ -245,6 +245,7 @@ export function neotermTools(deps: {
           const history = versions
             .filter((entry) => entry.version > 1)
             .map((entry) => `- versão ${entry.version}, ${when(entry.createdAt)}: ${entry.changeWhat} Por quê: ${entry.changeWhy} Quem pediu: ${entry.changeBy}`);
+          const review = await describeReview(db, expectation.number);
           return [
             `Expectativa ${expectation.number}: ${expectation.title}`,
             `Projeto: ${expectation.folder} · registrada por ${expectation.agentSlug}, ${when(expectation.createdAt)} · ${versions.length} ${versions.length === 1 ? "versão" : "versões"}`,
@@ -252,6 +253,7 @@ export function neotermTools(deps: {
             "",
             version.text,
             ...(history.length ? ["", "Mudanças:", ...history] : []),
+            ...(review.length ? ["", ...review] : []),
           ].join("\n");
         }),
     },

@@ -1,0 +1,1 @@
+ALTER TABLE `attention` ADD `review_number` integer REFERENCES reviews(number) ON DELETE cascade;

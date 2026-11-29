@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { and, asc, count, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Delivery } from "../agents/deliver.ts";
+import { raiseAttention, resolveAttentionOf } from "../attention.ts";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
-import { errorMessage } from "../db/client.ts";
-import { reviewRounds, reviews } from "../db/schema.ts";
+import { type Database, errorMessage } from "../db/client.ts";
+import { expectations, reviewRounds, reviews } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
@@ -34,10 +35,20 @@ import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
  *
  * O VEREDITO É CONFERIDO (src/review/verdict.ts). Sem o bloco, ou com ele incoerente, o neoterm pede a
  * correção uma vez, na mesma sessão; se vier errado de novo, a rodada falha, e a falha é entregue.
+ *
+ * A TERCEIRA RODADA SEGUIDA SEM APROVAÇÃO VAI PARA A PESSOA (Parte 3). Conta toda rodada que terminou
+ * sem aprovação, com mudanças ou com falha, desde o começo da revisão ou desde a última aprovada. Na
+ * terceira, o neoterm abre um item em "precisa de você" (um por revisão), e o veredito diz ao autor
+ * para não pedir outra rodada antes de a pessoa decidir. Uma rodada aprovada fecha o item.
+ *
+ * O COMMIT APROVADO FICA REGISTRADO na rodada que o aprovou (approvalOf): é o que a trava de push dos
+ * agentes confere (src/runner/push-gate.ts).
  */
 
 export const REVIEWS_AT_ONCE = 2;
 export const REVIEW_ATTEMPTS = 3;
+/** Quantas rodadas seguidas sem aprovação levam a decisão para a pessoa. */
+export const ROUNDS_BEFORE_PERSON = 3;
 
 const run = promisify(execFile);
 
@@ -178,7 +189,19 @@ export class Reviews {
     if (!created) throw new Error("não consegui pedir a revisão");
     const later = queueText(await this.#ahead(created));
     this.#kick();
-    return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}`;
+    const [previous] =
+      created.round > 1
+        ? await db
+            .select()
+            .from(reviewRounds)
+            .where(and(eq(reviewRounds.reviewNumber, created.reviewNumber), eq(reviewRounds.round, created.round - 1)))
+        : [];
+    const streak = previous ? (await unapprovedStreak(db, previous)).rounds : 0;
+    const decided =
+      streak >= ROUNDS_BEFORE_PERSON
+        ? ` Esta revisão já teve ${streak} rodadas seguidas sem aprovação: esta só vale se a pessoa decidiu seguir.`
+        : "";
+    return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}${decided}`;
   }
 
   /** A varredura de 30 s: o que esperava vaga ou a renovação do plano anda. */
@@ -423,21 +446,42 @@ export class Reviews {
     if (done) void this.#deliverRound(done);
   }
 
-  /** A nota e a marca de entregue vão juntas; se a entrega falhar, fica devida para o próximo início. */
+  /**
+   * A nota e a marca de entregue vão juntas; se a entrega falhar, fica devida para o próximo início.
+   * Antes, a contagem: na terceira rodada seguida sem aprovação, o item da pessoa; na aprovada, o
+   * fecho dele. As duas coisas aguentam ser feitas de novo (a entrega devida é refeita no início).
+   */
   async #deliverRound(round: ReviewRound): Promise<void> {
     const { db } = this.#core;
     try {
       const [review] = await db.select().from(reviews).where(eq(reviews.number, round.reviewNumber));
       if (!review) return;
       const { expectation } = await getExpectation(db, review.expectationNumber);
+      const streak = await unapprovedStreak(db, round);
+      await this.#escalate(review, expectation, round, streak);
       const markDelivered = db
         .update(reviewRounds)
         .set({ delivery: "done" })
         .where(and(this.#key(round), eq(reviewRounds.delivery, "owed")));
-      await this.#deliver({ ...roundDelivery(review, expectation, round), withNote: markDelivered });
+      await this.#deliver({ ...roundDelivery(review, expectation, round, streak.rounds), withNote: markDelivered });
       await markDelivered;
     } catch (error) {
       console.error(`revisão ${round.reviewNumber}, rodada ${round.round}: não entreguei o veredito: ${errorMessage(error)}`);
+    }
+  }
+
+  /** O item da pessoa: aberto (ou atualizado) na terceira rodada seguida sem aprovação, fechado na aprovada. */
+  async #escalate(review: Review, expectation: Expectation, round: ReviewRound, streak: Streak): Promise<void> {
+    const { db, bus } = this.#core;
+    try {
+      if (round.verdictStatus === "aprovado") {
+        await resolveAttentionOf(db, bus, { kind: "review_decision", reviewNumber: review.number });
+      } else if (streak.rounds >= ROUNDS_BEFORE_PERSON) {
+        await raiseAttention(db, bus, { kind: "review_decision", agentId: review.agentId, reviewNumber: review.number, text: decisionText(review, expectation, round, streak) });
+      }
+    } catch (error) {
+      // O item não segura a entrega do veredito.
+      console.error(`revisão ${review.number}, rodada ${round.round}: não abri o item da pessoa: ${errorMessage(error)}`);
     }
   }
 
@@ -522,27 +566,35 @@ function correctionPrompt(problems: readonly string[], round: ReviewRound): stri
   ].join("\n");
 }
 
-/** O que entra na conversa de quem pediu (a nota) e o que o acorda (o chamado). */
-export function roundDelivery(review: Review, expectation: Expectation, round: ReviewRound): Omit<Delivery, "withNote"> {
+/**
+ * O que entra na conversa de quem pediu (a nota) e o que o acorda (o chamado). `streak`: quantas
+ * rodadas seguidas, até esta, terminaram sem aprovação.
+ */
+export function roundDelivery(review: Review, expectation: Expectation, round: ReviewRound, streak = 0): Omit<Delivery, "withNote"> {
   const verdict = round.verdict;
   const head = `Revisão da expectativa ${expectation.number}, rodada ${round.round}`;
   const short = round.commit.slice(0, 7);
+  const toPerson = verdict?.status !== "aprovado" && streak >= ROUNDS_BEFORE_PERSON;
   let outcome: string;
   let noteText: string;
   let next: string;
   if (verdict?.status === "aprovado") {
     outcome = "aprovado";
     noteText = `${expectation.title} · commit ${short} aprovado.`;
-    next = `Siga com o push e o deploy do commit aprovado ${round.commit}, e depois confira cada item da expectativa no ambiente publicado.`;
+    next = `Siga com o push e o deploy do commit aprovado ${round.commit}, e depois confira cada item da expectativa no ambiente publicado. Suba exatamente este commit (merge --ff-only; sem rebase, amend ou squash): o git dos agentes só sobe commit aprovado.`;
   } else if (verdict) {
     const blocking = blockingLines(verdict);
     outcome = blocking.length ? `mudanças (${blocking.length} ${blocking.length === 1 ? "bloqueia" : "bloqueiam"})` : "mudanças";
     noteText = [`${expectation.title} · commit ${short}.`, ...(blocking.length ? ["Bloqueiam:", ...blocking.map((line) => `- ${line}`)] : [])].join("\n");
-    next = `Corrija o que bloqueia e peça a rodada ${round.round + 1} com request_review (expectativa ${expectation.number}): o neoterm passa este veredito ao revisor. Na terceira rodada sem aprovação, a decisão vai para a pessoa.`;
+    next = `Corrija o que bloqueia e peça a rodada ${round.round + 1} com request_review (expectativa ${expectation.number}): o neoterm passa este veredito ao revisor. Na terceira rodada seguida sem aprovação, a decisão vai para a pessoa.`;
   } else {
     outcome = "falhou";
     noteText = `${expectation.title} · commit ${short}. A revisão não terminou: ${round.error ?? "motivo desconhecido"}.`;
     next = `A revisão não terminou (${round.error ?? "motivo desconhecido"}). Peça de novo com request_review (expectativa ${expectation.number}) se ainda precisar.`;
+  }
+  if (toPerson) {
+    noteText += `\n${streak} rodadas seguidas sem aprovação: a decisão é da pessoa.`;
+    next = `Esta é a ${streak}ª rodada seguida sem aprovação: a decisão vai para a pessoa, que já foi avisada em "precisa de você". Não peça outra rodada antes de ela decidir; diga a ela o que está em aberto e o que você propõe.`;
   }
   return {
     slug: review.agentSlug,
@@ -571,3 +623,78 @@ export async function resolveCommit(folder: string, ref: string): Promise<string
   }
 }
 
+/** As rodadas seguidas sem aprovação até uma rodada, e quantas delas falharam (sem veredito). */
+export type Streak = { rounds: number; failed: number };
+
+/**
+ * Quantas rodadas seguidas, até esta (inclusive), terminaram sem aprovação: desde a última aprovada,
+ * ou desde o começo da revisão. Zero se esta foi aprovada. As rodadas de uma revisão vêm uma depois
+ * da outra (uma só pendente por vez), então as anteriores a esta já terminaram.
+ */
+export async function unapprovedStreak(db: Database, round: Pick<ReviewRound, "reviewNumber" | "round" | "verdictStatus">): Promise<Streak> {
+  if (round.verdictStatus === "aprovado") return { rounds: 0, failed: 0 };
+  const rows = await db
+    .select({ round: reviewRounds.round, status: reviewRounds.status, verdictStatus: reviewRounds.verdictStatus })
+    .from(reviewRounds)
+    .where(and(eq(reviewRounds.reviewNumber, round.reviewNumber), lte(reviewRounds.round, round.round)));
+  const lastApproved = Math.max(0, ...rows.filter((row) => row.verdictStatus === "aprovado").map((row) => row.round));
+  const since = rows.filter((row) => row.round > lastApproved);
+  return { rounds: since.length, failed: since.filter((row) => row.status === "failed").length };
+}
+
+/** O texto do item da pessoa quando uma revisão chega à terceira rodada seguida sem aprovação. */
+function decisionText(review: Review, expectation: Expectation, round: ReviewRound, streak: Streak): string {
+  const failed = streak.failed ? ` (${streak.failed} sem veredito)` : "";
+  const last = round.verdict ? `com mudanças${round.blockers ? ` (${round.blockers} ${round.blockers === 1 ? "bloqueia" : "bloqueiam"})` : ""}` : "sem veredito";
+  return `Revisão ${review.number} de ${review.agentSlug} (expectativa ${expectation.number}: ${expectation.title}): ${streak.rounds} rodadas seguidas sem aprovação${failed}; a ${round.round} terminou ${last}. A decisão é sua: o último veredito está na conversa de ${review.agentSlug}.`;
+}
+
+/** Um commit aprovado: a rodada que o aprovou e de quê. */
+export type Approval = { review: number; round: number; expectation: number; title: string; agent: string; folder: string; approvedAt: Date | null };
+
+/** A aprovação mais recente de um commit (o SHA completo); undefined se nenhuma rodada o aprovou. */
+export async function approvalOf(db: Database, commit: string): Promise<Approval | undefined> {
+  const [row] = await db
+    .select({
+      review: reviewRounds.reviewNumber,
+      round: reviewRounds.round,
+      expectation: reviews.expectationNumber,
+      title: expectations.title,
+      agent: reviews.agentSlug,
+      folder: reviews.folder,
+      approvedAt: reviewRounds.finishedAt,
+    })
+    .from(reviewRounds)
+    .innerJoin(reviews, eq(reviews.number, reviewRounds.reviewNumber))
+    .innerJoin(expectations, eq(expectations.number, reviews.expectationNumber))
+    .where(and(eq(reviewRounds.commit, commit), eq(reviewRounds.verdictStatus, "aprovado")))
+    .orderBy(desc(reviewRounds.finishedAt))
+    .limit(1);
+  return row;
+}
+
+/** As rodadas da revisão de uma expectativa, para quem lê a expectativa (get_expectation); vazio sem revisão. */
+export async function describeReview(db: Database, expectationNumber: number): Promise<string[]> {
+  const [review] = await db.select().from(reviews).where(eq(reviews.expectationNumber, expectationNumber));
+  if (!review) return [];
+  const rounds = await db.select().from(reviewRounds).where(eq(reviewRounds.reviewNumber, review.number)).orderBy(asc(reviewRounds.round));
+  const lines = rounds.map((round) => {
+    const outcome =
+      round.status === "queued"
+        ? "na fila"
+        : round.status === "running"
+          ? "rodando"
+          : round.status === "failed"
+            ? "falhou"
+            : round.verdictStatus === "aprovado"
+              ? "aprovado"
+              : `mudanças${round.blockers ? ` (${round.blockers} ${round.blockers === 1 ? "bloqueia" : "bloqueiam"})` : ""}`;
+    return `- rodada ${round.round}, commit ${round.commit.slice(0, 7)}: ${outcome}`;
+  });
+  const approved = rounds.filter((round) => round.verdictStatus === "aprovado").at(-1);
+  return [
+    `Revisão ${review.number}:`,
+    ...lines,
+    approved ? `Commit aprovado: ${approved.commit} (rodada ${approved.round}).` : "Nenhum commit aprovado ainda.",
+  ];
+}

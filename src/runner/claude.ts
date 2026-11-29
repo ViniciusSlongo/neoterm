@@ -3,6 +3,7 @@ import { isAbsolute, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { CLAUDE_BIN, NEOTERM_HOME } from "../config.ts";
+import { pushGateEnv } from "./push-gate.ts";
 
 /*
  * Um turno de um agente é uma execução do Claude Code oficial em modo não interativo (`claude -p`),
@@ -49,6 +50,15 @@ export const INSTANCE = createHash("sha256").update(NEOTERM_HOME).digest("hex").
 
 export function agentMarker(slug: string): string {
   return `${slug}@${INSTANCE}`;
+}
+
+/**
+ * O ambiente de um processo de agente: a marca dele e a trava de push (src/runner/push-gate.ts), que
+ * pergunta ao motor no mesmo endereço das ferramentas do neoterm. Sem elas (o revisor), o endereço
+ * fica vazio e nada sobe.
+ */
+function agentEnv(agent: string, mcp: ClaudeTurn["mcp"]): NodeJS.ProcessEnv {
+  return { ...process.env, [AGENT_ENV]: agentMarker(agent), ...pushGateEnv(process.env, mcp ? new URL(mcp.url).origin : "") };
 }
 
 /** O nome com que as ferramentas do neoterm aparecem para o agente: mcp__neoterm__<nome>. */
@@ -334,7 +344,7 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
 export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> {
   const child = spawn(CLAUDE_BIN, claudeArgs(turn), {
     cwd: turn.cwd,
-    ...(turn.agent ? { env: { ...process.env, [AGENT_ENV]: agentMarker(turn.agent) } } : {}),
+    ...(turn.agent ? { env: agentEnv(turn.agent, turn.mcp) } : {}),
     stdio: ["pipe", "pipe", "pipe"],
     ...(turn.signal ? { signal: turn.signal } : {}),
   });

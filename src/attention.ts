@@ -15,6 +15,8 @@ export type AttentionInput = {
   agentId?: string;
   groupId?: string;
   routineId?: string;
+  /** A revisão de que o item fala (review_decision): cada revisão tem o seu. */
+  reviewNumber?: number;
   tool?: string;
 };
 
@@ -34,6 +36,7 @@ export async function raiseAttention(db: Database, bus: EventBus, input: Attenti
   same.push(input.agentId ? eq(attention.agentId, input.agentId) : isNull(attention.agentId));
   same.push(input.groupId ? eq(attention.groupId, input.groupId) : isNull(attention.groupId));
   same.push(input.routineId ? eq(attention.routineId, input.routineId) : isNull(attention.routineId));
+  same.push(input.reviewNumber !== undefined ? eq(attention.reviewNumber, input.reviewNumber) : isNull(attention.reviewNumber));
   same.push(input.tool ? eq(attention.tool, input.tool) : isNull(attention.tool));
   const [open] = await db.select({ id: attention.id }).from(attention).where(and(...same)).limit(1);
   let id: string;
@@ -56,6 +59,22 @@ export async function resolveAttention(db: Database, bus: EventBus, id: string):
     .returning({ id: attention.id });
   if (updated.length > 0) bus.changed("attention");
   return updated.length > 0;
+}
+
+/** Fecha os itens abertos de um assunto que se resolveu sozinho: de um tipo e, se dita, de uma revisão. */
+export async function resolveAttentionOf(db: Database, bus: EventBus, subject: { kind: AttentionKind; reviewNumber?: number }): Promise<void> {
+  const updated = await db
+    .update(attention)
+    .set({ resolvedAt: new Date() })
+    .where(
+      and(
+        eq(attention.kind, subject.kind),
+        subject.reviewNumber !== undefined ? eq(attention.reviewNumber, subject.reviewNumber) : undefined,
+        isNull(attention.resolvedAt),
+      ),
+    )
+    .returning({ id: attention.id });
+  if (updated.length > 0) bus.changed("attention");
 }
 
 /** Resolve os itens abertos de um tipo num grupo, como quando a pessoa responde ao grupo. */

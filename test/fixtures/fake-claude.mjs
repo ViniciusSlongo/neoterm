@@ -28,13 +28,15 @@
 //   !compactar                     a sessão é compactada no meio (compact_boundary)
 //   !contexto <tokens>             o contexto informado no fim (sem isto, cresce 2 mil por mensagem)
 //   !servico <ms>                  deixa um processo rodando em segundo plano (órfão) por <ms>
+//   !sh <comando>                  roda o comando no shell, na pasta e com o ambiente do processo
+//                                  (como a ferramenta Bash), e responde "[sh <código>] <saída>"
 // O resto do texto é a resposta. Sem nada, responde "eco: <última linha do prompt>".
 // Cada chamada é registrada em $FAKE_CLAUDE_STATE/calls.jsonl. Se a entrada fecha com ele ainda
 // trabalhando, isso vai para closed-early.jsonl: no Claude Code de verdade, o neoterm mataria o
 // processo 15 s depois, no meio do trabalho.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const argv = process.argv.slice(2);
@@ -325,6 +327,9 @@ for (const line of source.split("\n")) {
     const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${Number(rest) || 60000})`], { detached: true, stdio: "ignore" });
     child.unref();
     reply.push(`servico ${child.pid}`);
+  } else if (name === "sh") {
+    const result = spawnSync("/bin/sh", ["-c", rest], { encoding: "utf8" });
+    reply.push(`[sh ${result.status}] ${`${result.stdout ?? ""}${result.stderr ?? ""}`.trim()}`);
   } else if (name === "dormir") {
     await sleep(Number(rest));
   } else if (name === "falhar") {

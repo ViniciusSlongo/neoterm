@@ -14,6 +14,11 @@ export const HOME = join(ROOT, "home");
 export const FAKE_STATE = join(ROOT, "fake");
 export const SCRIPT_FILE = join(ROOT, "script.json");
 
+// Rodando dentro de um processo de agente (um agente rodando os testes), o ambiente traz a marca dele
+// e a trava de push do motor de verdade: fora com elas, para o teste só ver o neoterm dele.
+delete process.env.NEOTERM_AGENT;
+for (const key of Object.keys(process.env)) if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(key)) delete process.env[key];
+
 process.env.NEOTERM_HOME = HOME;
 process.env.NEOTERM_DATABASE = join(HOME, "neoterm.db");
 process.env.NEOTERM_CLAUDE_BIN = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));

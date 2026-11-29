@@ -14,6 +14,8 @@ import { PlanLimitResumes } from "./routines/resume.ts";
 import { closeInterruptedWork, Scheduler } from "./routines/scheduler.ts";
 import { TurnEngine } from "./runner/turn.ts";
 import { buildDashboard } from "./dashboard.ts";
+import { raiseAttention, resolveAttentionOf } from "./attention.ts";
+import { pushGateWorks } from "./runner/push-gate.ts";
 import { IdleWatch } from "./idle.ts";
 import { buildState } from "./state.ts";
 
@@ -77,11 +79,28 @@ export class Neoterm {
   }
 
   async start(): Promise<void> {
+    await this.checkPushGate();
     await closeInterruptedWork(this.core);
     await this.consults.recover();
     await this.reviews.recover();
     this.scheduler.start();
     this.idle.start();
+  }
+
+  /**
+   * Ao ligar: se o git desta máquina não roda o hook da trava de push, os agentes sobem sem revisão
+   * aprovada, e a pessoa precisa saber. `works` é a conferência (os testes trocam).
+   */
+  async checkPushGate(works: () => Promise<boolean> = pushGateWorks): Promise<void> {
+    const { db, bus } = this.core;
+    if (await works()) {
+      await resolveAttentionOf(db, bus, { kind: "push_gate_off" });
+      return;
+    }
+    const text =
+      "A trava de push dos agentes não está valendo: o git desta máquina não roda hooks pela configuração (hook.<nome>.event). Enquanto isso, os agentes conseguem subir commit sem revisão aprovada. Atualize o git e reinicie o motor.";
+    console.error(text);
+    await raiseAttention(db, bus, { kind: "push_gate_off", text });
   }
 
   stop(): void {

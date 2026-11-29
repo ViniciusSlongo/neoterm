@@ -6,11 +6,12 @@ import { after, before, describe, it } from "node:test";
 import { argOf, closedEarly, FAKE_STATE, fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { readSettings, writeSettings } = await import("../src/config.ts");
-const { reviewRounds, reviews } = await import("../src/db/schema.ts");
+const { attention, expectations, reviewRounds, reviews } = await import("../src/db/schema.ts");
+const { raiseAttention, resolveAttentionOf } = await import("../src/attention.ts");
 const { neotermTools } = await import("../src/mcp/tools.ts");
 const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 const { queueText, REVIEWS_AT_ONCE } = await import("../src/review/reviews.ts");
-const { and, eq } = await import("drizzle-orm");
+const { and, eq, isNull } = await import("drizzle-orm");
 
 /*
  * Pedir revisão: o revisor roda numa sessão própria (o Claude falso faz o papel dele, pelo roteiro
@@ -351,6 +352,134 @@ describe("a vaga da revisão", () => {
   });
 });
 
+describe("a terceira rodada seguida sem aprovação vai para a pessoa", () => {
+  let project: ReturnType<typeof projectRepo>;
+  let expectation: number;
+  let review: number;
+  let remote: string;
+  const openFor = (number: number) =>
+    t.db.select().from(attention).where(and(eq(attention.kind, "review_decision"), eq(attention.reviewNumber, number), isNull(attention.resolvedAt)));
+  /** Uma rodada do gil: um commit novo, o pedido, o revisor com o roteiro dado, e o gil lendo o veredito. */
+  async function round(n: number, reviewer: (commit: string) => string | string[]): Promise<{ response: string; commit: string }> {
+    const commit = project.commit(`rodada ${n}`);
+    const response = await requestReview("gil", { expectation, commit, base: project.base, request: "x", tested: "y" }, [`gil leu a ${n}`], reviewer(commit));
+    await waitFor(async () => (await messagesOf("gil")).at(-1)?.text === `gil leu a ${n}`, 15_000);
+    review ??= (await t.db.select().from(reviews).where(eq(reviews.expectationNumber, expectation)))[0]!.number;
+    return { response, commit };
+  }
+  const changes = (n: number) => (commit: string) => answer(verdict(commit, n));
+  const approves = (n: number) => (commit: string) =>
+    answer(verdict(commit, n, { status: "aprovado", expectativa: [{ id: "E1", resultado: "atendido", evidencia: "ok" }, { id: "E2", resultado: "pendente" }], achados: [] }));
+  const wakeOf = () => fakeCalls().filter((entry) => entry.agent === "gil").at(-1)!.prompt;
+
+  before(async () => {
+    await makeAgent("gil", {});
+    project = projectRepo("projeto-rodadas");
+    remote = makeFolder("remoto-rodadas.git");
+    git(remote, "init", "-q", "--bare");
+    expectation = await register("gil", project.folder, "rodadas presas");
+  });
+
+  it("rodadas 1 (mudanças) e 2 (falha) não abrem nada; na 3, o item abre e o veredito manda esperar a pessoa", async () => {
+    // Na rodada 1, o revisor tenta subir: ele roda sem as ferramentas do neoterm, e a trava não deixa.
+    await round(1, (commit) => `!sh git push ${remote} HEAD:refs/heads/revisor 2>&1\n${answer(verdict(commit, 1))}`);
+    assert.match((await roundOf(review, 1))?.output ?? "", /^\[sh 1\] .*não deu para conferir \(este processo não sabe onde está o motor\)/s);
+    assert.throws(() => git(remote, "rev-parse", "--verify", "--quiet", "refs/heads/revisor"), "o revisor não subiu nada");
+    assert.equal((await openFor(review)).length, 0);
+    assert.match(wakeOf(), /Corrija o que bloqueia e peça a rodada 2 com request_review/);
+
+    await round(2, (commit) => {
+      const incoherent = answer(verdict(commit, 2, { status: "aprovado" }));
+      return [incoherent, incoherent];
+    });
+    assert.equal((await roundOf(review, 2))?.status, "failed");
+    assert.equal((await openFor(review)).length, 0);
+
+    await round(3, changes(3));
+    const [item, ...more] = await openFor(review);
+    assert.equal(more.length, 0);
+    assert.equal(item?.agentId, (await ensureAgentRow(t.db, "gil")).id);
+    assert.equal(
+      item?.text,
+      `Revisão ${review} de gil (expectativa ${expectation}: rodadas presas): 3 rodadas seguidas sem aprovação (1 sem veredito); a 3 terminou com mudanças (1 bloqueia). A decisão é sua: o último veredito está na conversa de gil.`,
+    );
+    const wake = wakeOf();
+    assert.match(wake, /Esta é a 3ª rodada seguida sem aprovação: a decisão vai para a pessoa, que já foi avisada em "precisa de você"\. Não peça outra rodada antes de ela decidir/);
+    assert.ok(!wake.includes("peça a rodada 4"), wake);
+    const note = (await messagesOf("gil")).filter((message) => message.meta.delivery?.from === "revisor").at(-1)!;
+    assert.ok(note.text.endsWith("\n3 rodadas seguidas sem aprovação: a decisão é da pessoa."), note.text);
+  });
+
+  it("a rodada seguinte ainda pode ser pedida, com o lembrete; ela atualiza o item; dispensado, ele abre de novo; a aprovada o fecha", async () => {
+    const [opened] = await openFor(review);
+    const fourth = await round(4, changes(4));
+    assert.ok(fourth.response.endsWith(" Esta revisão já teve 3 rodadas seguidas sem aprovação: esta só vale se a pessoa decidiu seguir."), fourth.response);
+    const [updated, ...more] = await openFor(review);
+    assert.equal(more.length, 0);
+    assert.equal(updated?.id, opened?.id, "o mesmo item");
+    assert.match(updated?.text ?? "", /: 4 rodadas seguidas sem aprovação \(1 sem veredito\); a 4 terminou/);
+
+    assert.equal((await t.api(`/attention/${updated!.id}/resolve`, { body: {} })).status, 200);
+    await round(5, changes(5));
+    const [reopened] = await openFor(review);
+    assert.ok(reopened && reopened.id !== updated!.id, "dispensado, abre um novo");
+    assert.match(reopened.text, /: 5 rodadas seguidas sem aprovação/);
+
+    const sixth = await round(6, approves(6));
+    assert.equal((await openFor(review)).length, 0, "a aprovada fecha o item");
+    assert.match(wakeOf(), new RegExp(`Siga com o push e o deploy do commit aprovado ${sixth.commit}.*Suba exatamente este commit \\(merge --ff-only; sem rebase, amend ou squash\\): o git dos agentes só sobe commit aprovado\\.`, "s"));
+  });
+
+  it("depois de uma aprovada, a contagem recomeça: o item só abre na terceira seguida", async () => {
+    await round(7, changes(7));
+    const eighth = await round(8, changes(8));
+    assert.ok(!eighth.response.includes("rodadas seguidas sem aprovação"), eighth.response);
+    assert.equal((await openFor(review)).length, 0);
+    await round(9, changes(9));
+    const [item] = await openFor(review);
+    assert.match(item?.text ?? "", /: 3 rodadas seguidas sem aprovação; a 9 terminou com mudanças \(1 bloqueia\)/);
+  });
+
+  it("get_expectation mostra as rodadas e o commit aprovado", async () => {
+    const approved = (await roundOf(review, 6))!.commit;
+    setScript({ gil: call("get_expectation", { expectation }) });
+    const text = (await t.neoterm.chat("gil", "lê a expectativa")).text;
+    const short = async (n: number) => (await roundOf(review, n))!.commit.slice(0, 7);
+    for (const line of [
+      `Revisão ${review}:`,
+      `- rodada 1, commit ${await short(1)}: mudanças (1 bloqueia)`,
+      `- rodada 2, commit ${await short(2)}: falhou`,
+      `- rodada 6, commit ${await short(6)}: aprovado`,
+      `- rodada 9, commit ${await short(9)}: mudanças (1 bloqueia)`,
+      `Commit aprovado: ${approved} (rodada 6).`,
+    ]) {
+      assert.ok(text.includes(line), `${line}\n---\n${text}`);
+    }
+  });
+
+  it("duas revisões presas, dois itens; a mesma de novo atualiza o dela", async () => {
+    const { bus } = t.neoterm.core;
+    // A revisão 1, do primeiro bloco (aprovada na rodada 2; sem aprovação nas 3, 4 e 5), abriu o dela na 5.
+    const [first, ...more] = await openFor(1);
+    assert.equal(more.length, 0);
+    assert.match(first?.text ?? "", /^Revisão 1 de ana \(expectativa \d+: x vale 2\): 3 rodadas seguidas sem aprovação \(1 sem veredito\); a 5 terminou com mudanças/);
+    // Outra revisão do gil, presa também: um item para cada uma, mesmo sendo do mesmo agente.
+    const gil = (await ensureAgentRow(t.db, "gil")).id;
+    const [otherExpectation] = await t.db.insert(expectations).values({ title: "outra", folder: project.folder, agentId: gil, agentSlug: "gil" }).returning();
+    const [other] = await t.db
+      .insert(reviews)
+      .values({ expectationNumber: otherExpectation!.number, agentId: gil, agentSlug: "gil", folder: project.folder, sessionId: crypto.randomUUID() })
+      .returning();
+    const [mine] = await openFor(review);
+    await raiseAttention(t.db, bus, { kind: "review_decision", agentId: gil, reviewNumber: other!.number, text: "a outra do gil" });
+    await raiseAttention(t.db, bus, { kind: "review_decision", agentId: gil, reviewNumber: review, text: "esta de novo" });
+    assert.deepEqual((await openFor(review)).map((item) => [item.id, item.text]), [[mine!.id, "esta de novo"]]);
+    assert.deepEqual((await openFor(other!.number)).map((item) => item.text), ["a outra do gil"]);
+    for (const number of [1, other!.number, review]) await resolveAttentionOf(t.db, bus, { kind: "review_decision", reviewNumber: number });
+    assert.equal((await openFor(1)).length + (await openFor(other!.number)).length + (await openFor(review)).length, 0);
+  });
+});
+
 describe("nada se perde", () => {
   it("restart: a rodada que rodava continua na mesma sessão; a que começou 3 vezes falha; o veredito devido é entregue", async () => {
     const duda = await ensureAgentRow(t.db, "duda");
@@ -434,6 +563,8 @@ describe("nada se perde", () => {
     assert.match(wake.prompt, /Corrija o que bloqueia e peça a rodada 2 com request_review/);
     assert.match(wake.prompt, /Responda no grupo\.$/);
   });
+  // Este teste deixa as revisões do motor de teste pausadas até a renovação (2 h à frente no relógio
+  // real): nenhuma rodada pedida depois dele começa. Os testes que rodam revisões vêm antes.
   it("limite do plano: a rodada espera a renovação, nenhuma outra começa antes, e ela continua na mesma sessão", async () => {
     const resetAt = new Date(Math.floor((Date.now() + 120 * 60_000) / 60_000) * 60_000);
     const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "numeric", minute: "2-digit", hour12: true })
@@ -496,6 +627,12 @@ describe("a ferramenta e a migration", () => {
     assert.match(tool.description, /não peça de novo/);
     const system = fakeCalls().filter((entry) => entry.agent === "ana").at(-1)!.system;
     assert.match(system, /- request_review: depois de implementar e testar, pede a revisão do commit/);
+    assert.match(system, /Na terceira rodada seguida sem aprovação, a decisão vai para a pessoa\. O git dos agentes só sobe o commit aprovado numa revisão do neoterm/);
+  });
+
+  it("a migration 0005 só acrescenta a revisão em precisa de você", () => {
+    const migration = readFileSync(new URL("../drizzle/0005_trava_de_push.sql", import.meta.url), "utf8").trim();
+    assert.equal(migration, "ALTER TABLE `attention` ADD `review_number` integer REFERENCES reviews(number) ON DELETE cascade;");
   });
 
   it("a migration só cria as tabelas das revisões e das rodadas, com os índices delas", () => {

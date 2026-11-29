@@ -77,7 +77,17 @@ export type ConsultStatus = "queued" | "running" | "answered" | "failed" | "inte
  */
 export type ConsultDelivery = "none" | "owed" | "done";
 /** `idle_services`: um agente parado há um tempo com serviços que ele deixou rodando. */
-export type AttentionKind = "access" | "routine_failed" | "routine_disabled" | "group_waiting" | "group_stopped" | "idle_services";
+export type AttentionKind =
+  | "access"
+  | "routine_failed"
+  | "routine_disabled"
+  | "group_waiting"
+  | "group_stopped"
+  | "idle_services"
+  /** Uma revisão chegou à terceira rodada seguida sem aprovação: a decisão é da pessoa. */
+  | "review_decision"
+  /** O git da máquina não roda o hook da trava de push: os agentes sobem sem revisão aprovada. */
+  | "push_gate_off";
 
 let lastStamp = 0;
 /**
@@ -431,6 +441,8 @@ export const attention = sqliteTable(
     agentId: text("agent_id").references(() => agents.id, { onDelete: "cascade" }),
     groupId: text("group_id").references(() => groups.id, { onDelete: "cascade" }),
     routineId: text("routine_id").references(() => routines.id, { onDelete: "cascade" }),
+    /** A revisão presa (review_decision): cada revisão tem o seu item. */
+    reviewNumber: integer("review_number").references(() => reviews.number, { onDelete: "cascade" }),
     text: text("text").notNull(),
     /** Num pedido de acesso, a ferramenta pedida. */
     tool: text("tool"),

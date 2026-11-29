@@ -25,6 +25,8 @@ import type { NeotermEvent, TurnEvent } from "../events.ts";
 import { GroupProblem, addMember, createGroup, deleteGroup, getGroup, removeMember, updateGroup } from "../groups/store.ts";
 import { FollowupRefused, cancelFollowup, pendingFollowups } from "../routines/followups.ts";
 import { ExpectationRefused, getExpectation, listExpectations } from "../review/expectations.ts";
+import { approvalOf } from "../review/reviews.ts";
+import { FULL_SHA } from "../runner/push-gate.ts";
 import {
   createRoutine,
   deleteRoutine,
@@ -371,6 +373,13 @@ export function createApp(neoterm: Neoterm): Hono {
       if (error instanceof ExpectationRefused) return c.json({ error: error.message }, 404);
       throw error;
     }
+  });
+  // O commit aprovado (Parte 3): a trava de push dos agentes pergunta aqui, pelo SHA completo.
+  app.get("/reviews/approved/:commit", async (c) => {
+    const commit = c.req.param("commit");
+    if (!FULL_SHA.test(commit)) throw new BadRequest("mande o SHA completo do commit, em minúsculas");
+    const approval = await approvalOf(db, commit);
+    return approval ? c.json({ approved: true, ...approval }) : c.json({ approved: false }, 404);
   });
   app.delete("/followups/:id", async (c) => {
     const ok = await cancelFollowup(db, c.req.param("id"));
