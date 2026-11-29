@@ -24,6 +24,9 @@ export type Consult = typeof consults.$inferSelect;
 /** Perguntas esperando resposta (na fila ou rodando) por agente: contra um agente em laço gastando o plano. */
 export const CONSULT_MAX_PENDING = 5;
 
+/** Quanto uma pergunta espera na fila antes de voltar para quem perguntou, sem ter sido entregue. */
+export const CONSULT_QUEUE_HOURS = 24;
+
 const PENDING: ConsultStatus[] = ["queued", "running"];
 
 export function questionHash(question: string): string {
@@ -162,6 +165,38 @@ export async function finishConsult(
       delivery: result.status === "cancelled" ? "done" : sql`case when ${consults.awaiting} then 'done' else 'owed' end`,
     })
     .where(and(eq(consults.id, id), eq(consults.status, "running")))
+    .returning();
+  return row;
+}
+
+/**
+ * O consultado foi pausado entre a fila e a vez dele: volta para a fila, na mesma posição, e espera
+ * ele voltar. A chamada que esperava a resposta deixa de esperar: a resposta será entregue depois.
+ */
+export async function requeueConsult(db: Database, id: string): Promise<Consult | undefined> {
+  const [row] = await db
+    .update(consults)
+    .set({ status: "queued", startedAt: null, awaiting: false })
+    .where(and(eq(consults.id, id), eq(consults.status, "running")))
+    .returning();
+  return row;
+}
+
+/** As que estão na fila desde antes de `cutoff`. */
+export async function staleQueued(db: Database, cutoff: Date): Promise<Consult[]> {
+  return db
+    .select()
+    .from(consults)
+    .where(and(eq(consults.status, "queued"), lt(consults.createdAt, cutoff)))
+    .orderBy(asc(consults.createdAt));
+}
+
+/** Passou do prazo na fila: sai dela, e o aviso fica devido a quem perguntou. */
+export async function expireConsult(db: Database, id: string, error: string, now: Date): Promise<Consult | undefined> {
+  const [row] = await db
+    .update(consults)
+    .set({ status: "expired", error, finishedAt: now, awaiting: false, delivery: "owed" })
+    .where(and(eq(consults.id, id), eq(consults.status, "queued")))
     .returning();
   return row;
 }

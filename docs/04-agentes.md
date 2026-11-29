@@ -65,8 +65,9 @@ O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça 
 
 Peça na conversa: "pergunta ao dev onde está a planilha". O agente consulta o outro com
 `ask_agent` e responde com o que ele disse. A troca fica na conversa do consultado. Se o outro
-estiver ocupado, a pergunta entra na fila dele e vai quando ele ficar livre. Se ele estiver ocupado
-ou demorar, a resposta chega depois, na conversa de quem perguntou, e ele continua de onde parou.
+estiver ocupado ou pausado, a pergunta entra na fila dele e vai quando ele ficar livre ou voltar. Se
+ela não sair da fila em 24 h, volta para quem perguntou. Se o outro estiver ocupado ou demorar, a
+resposta chega depois, na conversa de quem perguntou, e ele continua de onde parou.
 
 ## Expectativa das tarefas
 

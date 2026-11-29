@@ -68,11 +68,26 @@ describe("um agente consulta outro (ask_agent)", () => {
     setScript({});
   });
 
-  it("recusa na hora quem está pausado", async () => {
+  it("com o consultado pausado, a pergunta entra na fila e vai quando ele volta, sem esperar a varredura", async () => {
+    // Quem pergunta é um agente só deste teste: os seguintes procuram a primeira entrega na conversa da ana.
+    await makeAgent("gil", {});
     await t.api("/agents/caio/pause", { body: {} });
-    const paused = await t.neoterm.chat("ana", ask("caio", "tudo certo?"));
-    assert.match(paused.text, /Não deu: caio está pausado\./);
+    setScript({ gil: [ask("caio", "tudo certo?"), "gil recebeu"], caio: "tudo certo" });
+    const before = fakeCalls().filter((call) => call.agent === "caio").length;
+    const queued = await t.neoterm.chat("gil", "pergunta ao caio");
+    assert.match(
+      queued.text,
+      /\[ask_agent\] Na fila: caio está pausado, e sua pergunta entrou na fila dele\. Ela vai para ele quando ele voltar; a resposta chega nesta conversa e você vai ser acordado para continuar; não pergunte de novo\. Se ela não sair da fila em 24 h, volta para você sem resposta\./,
+    );
+    await t.neoterm.consults.sweep();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(fakeCalls().filter((call) => call.agent === "caio").length, before, "nada roda com ele pausado");
+    // Os testes não ligam a varredura de 30 s: quem faz a fila andar aqui é a volta dele.
     await t.api("/agents/caio/resume", { body: {} });
+    await waitFor(async () => (await messagesOf("gil")).at(-1)?.text === "gil recebeu");
+    const delivered = (await messagesOf("gil")).find((message) => message.meta.delivery?.from === "caio" && message.text.includes("tudo certo?"))!;
+    assert.equal(delivered.text, "gil perguntou a caio: tudo certo?\n\ncaio respondeu:\n\ntudo certo");
+    setScript({});
   });
 
   it("com o consultado ocupado, a pergunta entra na fila e a chamada volta na hora; a resposta chega depois e acorda quem perguntou", async () => {

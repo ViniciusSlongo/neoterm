@@ -275,6 +275,8 @@ export function createApp(neoterm: Neoterm): Hono {
   });
   app.post("/agents/:slug/resume", async (c) => {
     await setPaused(neoterm.core, c.req.param("slug"), false);
+    // As perguntas que esperavam a volta dele andam agora, sem esperar a varredura.
+    void neoterm.consults.sweep();
     return c.json({ ok: true });
   });
   app.get("/agents/:slug/reset", async (c) => c.json({ plan: await planReset(neoterm.core, c.req.param("slug")) }));

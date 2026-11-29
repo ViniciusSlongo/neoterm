@@ -66,9 +66,10 @@ export type FollowupStatus = "scheduled" | "running" | "done" | "skipped" | "can
 export type FollowupKind = "agent" | "plan_limit";
 /**
  * Uma consulta entre agentes (ask_agent): na fila, rodando, e como terminou. `interrupted`: o motor
- * parou no meio; `cancelled`: quem perguntou saiu de cena antes de ela rodar.
+ * parou no meio; `cancelled`: quem perguntou saiu de cena antes de ela rodar; `expired`: ficou na
+ * fila mais que o prazo sem ir para o consultado.
  */
-export type ConsultStatus = "queued" | "running" | "answered" | "failed" | "interrupted" | "cancelled";
+export type ConsultStatus = "queued" | "running" | "answered" | "failed" | "interrupted" | "cancelled" | "expired";
 /**
  * O que falta para quem perguntou saber o resultado: `none` (ainda não terminou), `owed` (terminou
  * depois que a chamada voltou: a nota é devida) ou `done` (voltou na chamada, a nota foi gravada, ou

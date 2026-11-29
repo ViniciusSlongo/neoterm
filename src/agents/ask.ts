@@ -8,11 +8,13 @@ import { getGroupById } from "../groups/store.ts";
 import { agentRowById, conversationById, conversationSession, ensureAgentRow, mainConversation, withNotices } from "../store/conversations.ts";
 import {
   CONSULT_MAX_PENDING,
+  CONSULT_QUEUE_HOURS,
   type Consult,
   claimConsult,
   consultById,
   deferConsult,
   enqueueConsult,
+  expireConsult,
   finishConsult,
   headOf,
   interruptRunning,
@@ -23,6 +25,8 @@ import {
   pendingTo,
   pendingTwin,
   queuedTargets,
+  requeueConsult,
+  staleQueued,
   stopAwaiting,
 } from "./consults.ts";
 import type { Delivery } from "./deliver.ts";
@@ -46,8 +50,13 @@ import { AgentNotFound, AgentProblem, listAgents, loadAgent } from "./identity.t
  * esperando a de outro mais que ASK_WAIT_MS, então ninguém trava em círculo. A varredura de 30 s
  * (src/routines/scheduler.ts) chama de novo o que esperava a renovação do plano.
  *
+ * PAUSADO ESPERA, COM PRAZO. A pergunta a um agente pausado entra na fila e vai quando ele voltar
+ * (a volta faz a fila andar na hora). Uma pergunta que fica CONSULT_QUEUE_HOURS na fila sem ir para o
+ * consultado (pausado, ocupado, ou com o plano no limite) sai dela e volta para quem perguntou,
+ * dizendo que não foi entregue. A que já começou a rodar não tem prazo.
+ *
  * AS PROTEÇÕES:
- * - Ninguém consulta a si mesmo, nem um agente pausado (recusa na hora).
+ * - Ninguém consulta a si mesmo.
  * - Sem cadeia: quem responde uma consulta não consulta mais ninguém (profundidade 1).
  * - A mesma pergunta não entra duas vezes na fila, e cada agente tem no máximo CONSULT_MAX_PENDING
  *   perguntas esperando resposta.
@@ -75,6 +84,8 @@ export type AskResult =
   | { status: "queued"; reason: string };
 
 const LATER = "a resposta chega nesta conversa e você vai ser acordado para continuar; não pergunte de novo";
+/** O prazo da pergunta que ficou na fila. */
+const DEADLINE = `Se ela não sair da fila em ${CONSULT_QUEUE_HOURS} h, volta para você sem resposta`;
 
 async function others(slug: string): Promise<string> {
   const names = (await listAgents()).agents.map((agent) => agent.slug).filter((name) => name !== slug);
@@ -118,13 +129,13 @@ export class Consults {
       throw error;
     }
     const target = await ensureAgentRow(db, slug);
-    if (target.pausedAt) throw new AskRefused(`${slug} está pausado`);
+    const paused = Boolean(target.pausedAt);
 
     if ((await pendingFrom(db, caller.agentId)) >= CONSULT_MAX_PENDING) {
       throw new AskRefused(`você já tem ${CONSULT_MAX_PENDING} perguntas esperando resposta de outros agentes; espere elas chegarem`);
     }
     const working = engine.queue.depth(agentKey(slug)) > 0;
-    const busy = working || (await pendingTo(db, target.id)) > 0;
+    const busy = paused || working || (await pendingTo(db, target.id)) > 0;
     const consult = await enqueueConsult(db, {
       from: { id: caller.agentId, slug: caller.slug },
       to: { id: target.id, slug },
@@ -142,8 +153,12 @@ export class Consults {
       const ahead = await pendingTo(db, target.id, consult.createdAt);
       this.#kick(target.id);
       const position = ahead > 0 ? ` (${ahead} ${ahead === 1 ? "pergunta" : "perguntas"} na frente da sua)` : "";
-      const why = working ? `${slug} está ocupado agora, e sua pergunta entrou na fila dele` : `${slug} já tem perguntas na fila, e a sua entrou atrás delas`;
-      return { status: "queued", reason: `${why}${position}. Ela vai para ele quando ele ficar livre; ${LATER}` };
+      const why = paused
+        ? `${slug} está pausado, e sua pergunta entrou na fila dele${position}. Ela vai para ele quando ele voltar`
+        : working
+          ? `${slug} está ocupado agora, e sua pergunta entrou na fila dele${position}. Ela vai para ele quando ele ficar livre`
+          : `${slug} já tem perguntas na fila, e a sua entrou atrás delas${position}. Ela vai para ele quando ele ficar livre`;
+      return { status: "queued", reason: `${why}; ${LATER}. ${DEADLINE}` };
     }
 
     const changed = this.#watch(consult.id);
@@ -160,18 +175,33 @@ export class Consults {
       case "answered":
         return { status: "answered", text: row.answer ?? "" };
       case "queued":
+        // De volta à fila: pelo limite do plano (até a renovação) ou porque ele foi pausado.
         return {
           status: "queued",
-          reason: `${slug} não pôde responder agora porque o plano chegou ao limite. A pergunta volta para a fila dele e roda de novo depois da renovação (${describeWhen(row.notBefore ?? now, caller.timeZone, now)}); ${LATER}`,
+          reason:
+            row.notBefore && row.notBefore > now
+              ? `${slug} não pôde responder agora porque o plano chegou ao limite. A pergunta volta para a fila dele e roda de novo depois da renovação (${describeWhen(row.notBefore, caller.timeZone, now)}); ${LATER}. ${DEADLINE}`
+              : `${slug} foi pausado, e sua pergunta ficou na fila dele. Ela vai para ele quando ele voltar; ${LATER}. ${DEADLINE}`,
         };
       default:
         return { status: "failed", reason: `${slug} não conseguiu responder: ${row.error ?? "erro desconhecido"}` };
     }
   }
 
-  /** Faz andar a fila de cada consultado que tem perguntas esperando (a varredura de 30 s, e ao ligar). */
+  /**
+   * A varredura de 30 s, ao ligar e quando um agente volta da pausa: o que passou do prazo na fila
+   * volta para quem perguntou, e a fila de cada consultado anda.
+   */
   async sweep(): Promise<void> {
-    for (const id of await queuedTargets(this.#core.db)) this.#kick(id);
+    const { db, now } = this.#core;
+    const at = now();
+    for (const stale of await staleQueued(db, new Date(at.getTime() - CONSULT_QUEUE_HOURS * 3_600_000))) {
+      const target = await agentRowById(db, stale.toAgentId);
+      const why = target?.pausedAt && !target.deletedAt ? ` (${stale.toSlug} está pausado)` : "";
+      const expired = await expireConsult(db, stale.id, `a pergunta ficou ${CONSULT_QUEUE_HOURS} h na fila de ${stale.toSlug} sem ser entregue${why}`, at);
+      if (expired) void this.#deliverOwed(expired);
+    }
+    for (const id of await queuedTargets(db)) this.#kick(id);
   }
 
   /**
@@ -227,12 +257,18 @@ export class Consults {
       if (!head) return;
       // Esperando a renovação do plano: a varredura volta depois. As de trás esperam atrás dela.
       if (head.notBefore && head.notBefore > this.#core.now()) return;
+      // Pausado: a fila espera ele voltar (a volta, e a varredura, a fazem andar de novo).
+      const target = await agentRowById(db, toAgentId);
+      if (target?.pausedAt && !target.deletedAt) return;
       const key = agentKey(head.toSlug);
       // Só com ele livre: o que a pessoa ou outra parte mandou antes vai primeiro.
       await engine.queue.idle(key);
       if (engine.queue.depth(key) > 0) continue;
       const settled = await engine.queue.run([key], () => this.#run(head.id));
       if (settled) this.#settled(settled);
+      // De volta à fila (o limite do plano, ou ele foi pausado): a fila espera a renovação ou a volta
+      // dele, e não gira em volta da mesma pergunta.
+      if (settled?.status === "queued") return;
     }
   }
 
@@ -254,7 +290,8 @@ export class Consults {
       }
       const target = await agentRowById(db, consult.toAgentId);
       if (!target || target.deletedAt) return await fail(`${consult.toSlug} foi excluído antes de responder`);
-      if (target.pausedAt) return await fail(`${consult.toSlug} foi pausado antes de responder`);
+      // Pausado depois que a fila conferiu: volta para ela e espera ele voltar.
+      if (target.pausedAt) return await requeueConsult(db, id);
       const agent = await loadAgent(target.slug);
       const main = await mainConversation(db, target.id);
       // Os avisos da conversa dele vão neste turno, como em qualquer outro; senão a resposta desta
@@ -350,6 +387,10 @@ function consultDelivery(consult: Consult): Delivery {
     result = `${target} respondeu:\n\n${consult.answer ?? ""}`;
     note = `Resposta de ${target} à consulta de ${asker}`;
     call = `Resposta de ${target} à sua consulta pelo ask_agent`;
+  } else if (consult.status === "expired") {
+    result = `${consult.error ? `${consult.error[0]!.toUpperCase()}${consult.error.slice(1)}` : "A pergunta não foi entregue"}. Pergunte de novo se ainda precisar.`;
+    note = `A consulta de ${asker} a ${target} não foi entregue`;
+    call = `Sua consulta a ${target} não foi entregue`;
   } else if (consult.status === "interrupted") {
     result = `O neoterm reiniciou enquanto ${target} respondia, e a resposta se perdeu. Pergunte de novo se ainda precisar.`;
     note = `A consulta de ${asker} a ${target} foi interrompida`;

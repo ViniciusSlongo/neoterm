@@ -94,7 +94,7 @@ function toolsText(colleagues?: { slug: string; title: string }[]): string {
   if (colleagues && colleagues.length > 0) {
     const names = colleagues.map((colleague) => (colleague.title ? `${colleague.slug} (${colleague.title})` : colleague.slug)).join(", ");
     lines.push(
-      `- ask_agent: para consultar outro agente quando a resposta depende do trabalho ou do escopo dele. Os outros agentes: ${names}. Se ele estiver ocupado, a pergunta entra na fila dele; se ele demorar, a chamada volta antes da resposta. Nos dois casos, a resposta chega depois nesta conversa e você é acordado para continuar: não pergunte de novo. Dentro de um grupo, prefira chamar com @nome.`,
+      `- ask_agent: para consultar outro agente quando a resposta depende do trabalho ou do escopo dele. Os outros agentes: ${names}. Se ele estiver ocupado ou pausado, a pergunta entra na fila dele (e volta para você se não sair em 24 h); se ele demorar, a chamada volta antes da resposta. Nos dois casos, a resposta chega depois nesta conversa e você é acordado para continuar: não pergunte de novo. Dentro de um grupo, prefira chamar com @nome.`,
     );
   }
   return lines.join("\n");
