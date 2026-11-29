@@ -4,6 +4,7 @@ import { messages } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import { type PlanUsage, planLimitRetryAt } from "../runner/claude.ts";
+import { getGroupById } from "../groups/store.ts";
 import { agentRowById, conversationById, conversationSession, ensureAgentRow, mainConversation, withNotices } from "../store/conversations.ts";
 import {
   CONSULT_MAX_PENDING,
@@ -245,7 +246,10 @@ export class Consults {
       // Tudo conferido agora, porque a espera na fila pode ter sido longa.
       const asker = await agentRowById(db, consult.fromAgentId);
       const conversation = await conversationById(db, consult.conversationId);
-      if (!asker || asker.deletedAt || !conversation || conversation.archivedAt) {
+      const group = conversation?.groupId ? await getGroupById(db, conversation.groupId) : undefined;
+      const leftGroup = Boolean(conversation?.groupId) && !group?.members.some((member) => member.agent.id === consult.fromAgentId);
+      if (!asker || asker.deletedAt || !conversation || conversation.archivedAt || leftGroup) {
+        // Quem perguntou saiu de cena (ou do grupo onde perguntou): não há a quem responder.
         return await finishConsult(db, id, { status: "cancelled" }, now());
       }
       const target = await agentRowById(db, consult.toAgentId);

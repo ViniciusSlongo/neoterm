@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
-import { fakeCalls, makeAgent, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
+import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { consults } = await import("../src/db/schema.ts");
 const { CONSULT_MAX_PENDING, questionHash } = await import("../src/agents/consults.ts");
@@ -204,6 +204,22 @@ describe("a fila das consultas", () => {
     setScript({});
   });
 
+  it("quem perguntou num grupo e saiu dele enquanto a pergunta espera: ela é cancelada sem rodar", async () => {
+    await t.api("/groups", { body: { slug: "fila", folder: makeFolder("grupo-fila"), members: ["ana", "bia"] } });
+    setScript({ caio: ["!dormir 1500\nocupado", "não devia rodar"], ana: ask("caio", "e no grupo?") });
+    const { done: busy } = await keepBusy("caio");
+    await t.api("/groups/fila/messages", { body: { text: "@ana pergunta ao caio" } });
+    const groupText = async () => (await t.api<{ messages: Message[] }>("/groups/fila/messages")).body.messages.map((message) => message.text);
+    await waitFor(async () => (await groupText()).some((text) => text.includes("Na fila: caio está ocupado agora")));
+    assert.equal((await t.api("/groups/fila/members/ana", { method: "DELETE", body: {} })).status, 200);
+    await busy;
+    await waitFor(async () => (await consultOf("e no grupo?"))?.status === "cancelled");
+    await pause(300);
+    assert.ok(!fakeCalls().some((call) => call.agent === "caio" && call.prompt.includes("e no grupo?")));
+    assert.ok(!(await groupText()).some((text) => text.includes("ana perguntou a caio")));
+    setScript({});
+  });
+
   it("o turno de consulta leva os avisos da conversa do consultado, que não se repetem depois", async () => {
     setScript({ caio: "!dormir 4000\nresposta para a bia pausada", bia: ask("caio", "e a nota?") });
     assert.match((await t.neoterm.chat("bia", "pergunta ao caio")).text, /Resposta a caminho/);
@@ -264,6 +280,7 @@ describe("a fila depois de um reinício do motor", () => {
     await consult("hugo", "kim", "respondida antes?", { status: "answered", answer: "resposta guardada", delivery: "owed" });
     await consult("ivo", "kim", "interrompida com aviso?", { status: "running" });
     await consult("jade", "kim", "interrompida na chamada?", { status: "running", awaiting: true });
+    await consult("jade", "kim", "na fila com a chamada esperando?", { awaiting: true });
     setScript({ kim: "respondi depois do reinício", gil: "gil recebeu", hugo: "hugo recebeu", ivo: "ivo soube", jade: "jade não devia rodar" });
 
     // Um motor novo sobre o mesmo banco, como depois de um restart.
@@ -291,7 +308,12 @@ describe("a fila depois de um reinício do motor", () => {
       [(await consultOf("interrompida na chamada?"))?.status, (await consultOf("interrompida na chamada?"))?.delivery],
       ["interrupted", "done"],
     );
+    assert.deepEqual(
+      [(await consultOf("na fila com a chamada esperando?"))?.status, (await consultOf("na fila com a chamada esperando?"))?.delivery],
+      ["cancelled", "done"],
+    );
     assert.ok(!(await messagesOf("jade")).some((message) => message.meta.delivery));
+    assert.ok(!fakeCalls().some((call) => call.agent === "kim" && call.prompt.includes("na fila com a chamada esperando?")));
     assert.ok(!fakeCalls().some((call) => call.agent === "kim" && /interrompida/.test(call.prompt)), "as interrompidas não rodam de novo");
     for (const question of ["estava na fila?", "respondida antes?", "interrompida com aviso?"]) {
       assert.equal((await consultOf(question))?.delivery, "done", question);

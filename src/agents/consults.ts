@@ -195,8 +195,9 @@ export async function owedConsults(db: Database): Promise<Consult[]> {
 
 /**
  * Ao ligar: a que estava rodando foi interrompida e não roda de novo sozinha. A nota de interrompida
- * é devida só a quem já tinha ouvido que a resposta viria; quem ainda esperava na chamada parou junto
- * (o turno dele morreu com o motor). Ninguém espera mais na chamada.
+ * é devida só a quem já tinha ouvido que a resposta viria. Quem ainda esperava na chamada parou junto
+ * (o turno dele morreu com o motor): a consulta dele é cancelada, mesmo a que nem tinha começado,
+ * para não acordá-lo continuando um turno interrompido.
  */
 export async function interruptRunning(db: Database, now: Date): Promise<void> {
   await db.batch([
@@ -210,6 +211,9 @@ export async function interruptRunning(db: Database, now: Date): Promise<void> {
         awaiting: false,
       })
       .where(eq(consults.status, "running")),
-    db.update(consults).set({ awaiting: false }).where(and(eq(consults.status, "queued"), eq(consults.awaiting, true))),
+    db
+      .update(consults)
+      .set({ status: "cancelled", error: "o neoterm reiniciou com quem perguntou esperando na chamada", finishedAt: now, delivery: "done", awaiting: false })
+      .where(and(eq(consults.status, "queued"), eq(consults.awaiting, true))),
   ]);
 }
