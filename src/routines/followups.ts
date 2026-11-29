@@ -39,17 +39,18 @@ export async function scheduleFollowup(
     throw new FollowupRefused("um retorno fica entre 1 minuto e 7 dias");
   }
   if (!input.reason.trim()) throw new FollowupRefused("diga por que vai voltar");
+  // Os limites são dos retornos que o agente agenda; as retomadas do neoterm não contam.
   const [pending] = await db
     .select({ value: count() })
     .from(followups)
-    .where(and(eq(followups.agentId, input.agentId), eq(followups.status, "scheduled")));
+    .where(and(eq(followups.agentId, input.agentId), eq(followups.status, "scheduled"), eq(followups.kind, "agent")));
   if ((pending?.value ?? 0) >= FOLLOWUP_MAX_PENDING) {
     throw new FollowupRefused(`você já tem ${FOLLOWUP_MAX_PENDING} retornos esperando`);
   }
   const [today] = await db
     .select({ value: count() })
     .from(followups)
-    .where(and(eq(followups.agentId, input.agentId), gte(followups.createdAt, new Date(now.getTime() - 86_400_000))));
+    .where(and(eq(followups.agentId, input.agentId), eq(followups.kind, "agent"), gte(followups.createdAt, new Date(now.getTime() - 86_400_000))));
   if ((today?.value ?? 0) >= FOLLOWUP_MAX_PER_DAY) {
     throw new FollowupRefused(`você já agendou ${FOLLOWUP_MAX_PER_DAY} retornos nas últimas 24 horas`);
   }

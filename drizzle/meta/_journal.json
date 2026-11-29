@@ -15,6 +15,13 @@
       "when": 1795943806546,
       "tag": "0001_fila_de_consultas",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795946224577,
+      "tag": "0002_retomada_no_limite",
+      "breakpoints": true
     }
   ]
 }

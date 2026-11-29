@@ -63,12 +63,31 @@ describe("limite do plano", () => {
     assert.equal(at("You've hit your limit · resets 12:15pm (UTC)"), "2026-11-30T12:16:00.000Z");
   });
 
+  it("lê o aviso com data, que o Claude Code usa quando a renovação está a mais de 24 h", () => {
+    const at = (text: string) => planLimitRetryAt(text, now)?.toISOString();
+    assert.equal(at("You've hit your weekly limit · resets Dec 6, 5am (America/Sao_Paulo)"), "2026-12-06T08:01:00.000Z");
+    assert.equal(at("You've hit your weekly limit · resets Dec 6, 5:30am (America/Sao_Paulo) · progress saved"), "2026-12-06T08:31:00.000Z");
+    assert.equal(at("You've hit your weekly limit · resets Jan 2, 2027, 9pm (UTC)"), "2027-01-02T21:01:00.000Z");
+    // Sem a hora: o começo daquele dia no fuso.
+    assert.equal(at("You've hit your weekly limit · resets Dec 6 (UTC)"), "2026-12-06T00:01:00.000Z");
+  });
+
+  it("sem o fuso, lê a hora no fuso da máquina", () => {
+    // A próxima vez em que o relógio local marca 23:30, mais 1 minuto.
+    const reset = new Date(now);
+    reset.setHours(23, 30, 0, 0);
+    if (reset.getTime() < now.getTime() - (now.getTime() % 60_000)) reset.setDate(reset.getDate() + 1);
+    assert.equal(planLimitRetryAt("You've hit your 5-hour limit · resets 11:30pm", now)?.toISOString(), new Date(reset.getTime() + 60_000).toISOString());
+  });
+
   it("sem hora no aviso, usa a janela do plano que se esgotou; sem ela, tenta de novo em 30 min", () => {
     const usage = {
       fiveHour: { utilization: 0.4, resetsAt: new Date("2026-11-30T03:00:00.000Z") },
       sevenDay: { utilization: 1, resetsAt: new Date("2026-12-03T11:00:00.000Z") },
     };
-    assert.equal(planLimitRetryAt("You've hit your weekly limit · resets Dec 3, 8am", now, usage)?.toISOString(), "2026-12-03T11:01:00.000Z");
+    assert.equal(planLimitRetryAt("You've hit your weekly limit · resets sometime soon", now, usage)?.toISOString(), "2026-12-03T11:01:00.000Z");
+    // Uma data já passada não vale: cai na janela do uso.
+    assert.equal(planLimitRetryAt("You've hit your weekly limit · resets Nov 1, 8am (UTC)", now, usage)?.toISOString(), "2026-12-03T11:01:00.000Z");
     assert.equal(planLimitRetryAt("Claude usage limit reached.", now, null)?.toISOString(), "2026-11-30T00:40:20.000Z");
     assert.equal(planLimitRetryAt("You've hit your limit · resets 7:15pm (Lugar/Nenhum)", now)?.toISOString(), "2026-11-30T00:40:20.000Z");
   });

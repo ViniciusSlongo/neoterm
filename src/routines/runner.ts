@@ -7,6 +7,8 @@ import { errorMessage } from "../db/client.ts";
 import { followups, messages, routines, runs } from "../db/schema.ts";
 import type { GroupEngine } from "../groups/engine.ts";
 import { getGroupById } from "../groups/store.ts";
+import { isPlanLimit } from "../runner/claude.ts";
+import { RESUME_CALL, RESUME_PROMPT } from "./resume.ts";
 import type { TurnOutcome } from "../runner/turn.ts";
 import { agentRowById, conversationById, conversationSession, withNotices } from "../store/conversations.ts";
 import type { Followup } from "./followups.ts";
@@ -21,6 +23,11 @@ import type { Routine } from "./store.ts";
  * um sucesso, e não a cada falha. Dez falhas seguidas a desligam, com um último aviso. Não é uma
  * política de nova tentativa: responde se vale a pena continuar disparando, porque um token que
  * venceu em março falha toda noite, e nenhuma nova tentativa resolve isso.
+ *
+ * O LIMITE DO PLANO NÃO É FALHA DA ROTINA. Ele passa sozinho na renovação, e o plano é de todos os
+ * agentes: uma rotina parada no limite não soma às falhas seguidas nem avisa a pessoa. O turno que
+ * parou é retomado depois da renovação, se isso vier antes do próximo horário dela
+ * (src/routines/resume.ts).
  */
 
 export const FATIGUE_LIMIT = 10;
@@ -114,6 +121,7 @@ export class RoutineRunner {
       await db.update(routines).set({ failureStreak: 0 }).where(eq(routines.id, routine.id));
       return;
     }
+    if (isPlanLimit(outcome.error ?? "")) return;
     const [updated] = await db
       .update(routines)
       .set({ failureStreak: sql`${routines.failureStreak} + 1` })
@@ -161,7 +169,10 @@ export class RoutineRunner {
     }
   }
 
-  /** Um retorno que o agente agendou para si. */
+  /**
+   * Um retorno que o agente agendou para si, ou uma retomada que o neoterm agendou depois do limite
+   * do plano (kind = plan_limit): essa só diz para ele continuar de onde parou, na mesma sessão.
+   */
   async fireFollowup(followup: Followup): Promise<TurnOutcome | undefined> {
     const { db, bus } = this.#core;
     const [claimed] = await db
@@ -184,23 +195,38 @@ export class RoutineRunner {
         status = "skipped";
         return undefined;
       }
-      await db.insert(messages).values({
-        conversationId: conversation.id,
-        author: "system",
-        agentId: agentRow.id,
-        text: `Retorno agendado de ${agentRow.slug}: ${followup.reason}`,
-        meta: { notice: "followup", followupId: followup.id },
-      });
+      const resume = claimed.kind === "plan_limit";
+      // A retomada já foi avisada quando o turno parou.
+      if (!resume) {
+        await db.insert(messages).values({
+          conversationId: conversation.id,
+          author: "system",
+          agentId: agentRow.id,
+          text: `Retorno agendado de ${agentRow.slug}: ${followup.reason}`,
+          meta: { notice: "followup", followupId: followup.id },
+        });
+      }
+      const readOnly = claimed.readOnly ? { readOnly: true } : {};
       if (conversation.groupId) {
         const group = await getGroupById(db, conversation.groupId);
         bus.changed("messages", { kind: "group", slug: group?.slug ?? "" });
-        return group ? await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction) : undefined;
+        const outcome = !group
+          ? undefined
+          : resume
+            ? await this.#groups.wake(group, agentRow.slug, RESUME_CALL, { holdIfStopped: true, ...readOnly })
+            : await this.#groups.runFollowup(group, agentRow.slug, followup.reason, followup.instruction);
+        // Saiu do grupo, pausado na espera, grupo sumido: o retorno não rodou.
+        if (!outcome) status = "skipped";
+        return outcome;
       }
       bus.changed("messages", { kind: "agent", slug: agentRow.slug });
       const outcome = await wakeInChat(this.#core, {
         slug: agentRow.slug,
         conversationId: conversation.id,
-        prompt: `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`,
+        prompt: resume
+          ? RESUME_PROMPT
+          : `[Retorno que você agendou]\nMotivo: ${followup.reason}${followup.instruction ? `\nO que fazer: ${followup.instruction}` : ""}\n\nFaça o que tinha ficado e responda para a pessoa.`,
+        ...readOnly,
       });
       // Pausado ou excluído enquanto esperava a vez: o retorno não rodou.
       if (!outcome) status = "skipped";

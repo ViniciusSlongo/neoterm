@@ -55,6 +55,8 @@ type Hop = {
    * parado no freio, fica só a nota, e ninguém é acordado até a pessoa escrever.
    */
   delivery?: { agentId: string; note: () => Promise<void> };
+  /** Num grupo parado no freio, não roda (uma retomada depois do limite do plano). */
+  holdIfStopped?: boolean;
   /** Continua um turno que só lia e avisava: este também só avisa. */
   readOnly?: boolean;
 };
@@ -123,13 +125,14 @@ export class GroupEngine {
     group: GroupDetail,
     agentSlug: string,
     call: string,
-    options: { delivery?: { agentId: string; note: () => Promise<void> }; readOnly?: boolean } = {},
+    options: { delivery?: { agentId: string; note: () => Promise<void> }; holdIfStopped?: boolean; readOnly?: boolean } = {},
   ): Promise<TurnOutcome | undefined> {
     return this.#schedule(group.id, agentSlug, {
       origin: "followup",
       hops: 0,
       call,
       ...(options.delivery ? { delivery: options.delivery } : {}),
+      ...(options.holdIfStopped ? { holdIfStopped: true } : {}),
       ...(options.readOnly ? { readOnly: true } : {}),
     });
   }
@@ -170,8 +173,8 @@ export class GroupEngine {
       // nome), e o grupo pode ter parado no freio enquanto a entrega esperava.
       if (member.agent.id !== hop.delivery.agentId) return undefined;
       await hop.delivery.note();
-      if (await groupStopped(db, group.id)) return undefined;
     }
+    if ((hop.delivery || hop.holdIfStopped) && (await groupStopped(db, group.id))) return undefined;
 
     if (member.agent.pausedAt && (hop.calledBy || hop.origin !== "person")) {
       await this.#notice(group, `${slug} está pausado e não respondeu.`, { notice: "agent_paused" });

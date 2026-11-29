@@ -62,12 +62,23 @@ export type PlanUsage = {
 
 /** O aviso com que o Claude Code encerra um turno quando o plano chega ao limite. */
 const PLAN_LIMIT = /hit your .*limit|usage limit reached/i;
-/** "resets 11:30pm (America/Sao_Paulo)": a hora em que a janela volta, no fuso da pessoa. */
-const RESETS_AT = /resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)/i;
+/**
+ * Quando a janela volta, como o Claude Code escreve ("You've hit your 5-hour limit · resets …"):
+ * "11:30pm (America/Sao_Paulo)" ou "9pm (…)" quando renova em até 24 h; "Dec 6, 5am (…)", com o ano
+ * se for outro, quando renova depois disso. O fuso entre parênteses pode faltar (aí é o da máquina,
+ * a mesma em que o Claude Code roda). Depois do horário pode vir " · progress saved".
+ */
+const RESETS = /resets\s+([^·\n]+)/i;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /** Uma folga depois da renovação, para não chegar antes dela. */
 const AFTER_RESET_MS = 60_000;
 /** Sem saber quando renova: tenta de novo daqui a pouco, sem gastar nada até lá. */
 const UNKNOWN_RESET_RETRY_MS = 30 * 60_000;
+
+/** Se o erro é o aviso de que o plano chegou ao limite. */
+export function isPlanLimit(error: string): boolean {
+  return PLAN_LIMIT.test(error);
+}
 
 /**
  * Quando tentar de novo um turno que parou no limite do plano; undefined se o erro não é o limite.
@@ -75,7 +86,7 @@ const UNKNOWN_RESET_RETRY_MS = 30 * 60_000;
  * (America/Sao_Paulo)"); sem ele, da janela do uso que se esgotou; sem os dois, daqui a 30 min.
  */
 export function planLimitRetryAt(error: string, now: Date, usage?: PlanUsage | null): Date | undefined {
-  if (!PLAN_LIMIT.test(error)) return undefined;
+  if (!isPlanLimit(error)) return undefined;
   const stated = resetFromMessage(error, now);
   if (stated) return new Date(stated.getTime() + AFTER_RESET_MS);
   const exhausted = [usage?.fiveHour, usage?.sevenDay]
@@ -85,25 +96,72 @@ export function planLimitRetryAt(error: string, now: Date, usage?: PlanUsage | n
   return new Date(now.getTime() + UNKNOWN_RESET_RETRY_MS);
 }
 
-/** A próxima vez em que o relógio do fuso marca a hora do aviso (dentro de 24 h). */
+/**
+ * O instante da renovação que o aviso diz. Só com a hora: a próxima vez que o relógio do fuso a marca
+ * (o Claude Code só omite a data quando é em até 24 h). Com a data: aquele dia e hora no fuso, no ano
+ * corrente se o aviso não diz outro. undefined se não der para ler, ou se der um instante passado.
+ */
 function resetFromMessage(error: string, now: Date): Date | undefined {
-  const match = RESETS_AT.exec(error);
-  if (!match) return undefined;
-  const hour12 = Number(match[1]);
-  const minute = Number(match[2] ?? 0);
-  if (hour12 < 1 || hour12 > 12 || minute > 59) return undefined;
-  const hour = (hour12 % 12) + (match[3]!.toLowerCase() === "pm" ? 12 : 0);
-  let wall: { hour: number; minute: number };
+  let text = RESETS.exec(error)?.[1]?.trim();
+  if (!text) return undefined;
+  let timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = /\(([^)]+)\)\s*$/.exec(text);
+  if (zone) {
+    timeZone = zone[1]!.trim();
+    text = text.slice(0, zone.index).trim();
+  }
+  const date = /^([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,\s*(\d{4}))?\s*,?\s*/i.exec(text);
+  if (date) text = text.slice(date[0].length);
+  const time = /^(\d{1,2})(?::(\d{2}))?\s*([ap]m)$/i.exec(text.trim());
+  if (!time && (!date || text.trim())) return undefined;
+  let hour = 0;
+  let minute = 0;
+  if (time) {
+    const hour12 = Number(time[1]);
+    minute = Number(time[2] ?? 0);
+    if (hour12 < 1 || hour12 > 12 || minute > 59) return undefined;
+    hour = (hour12 % 12) + (time[3]!.toLowerCase() === "pm" ? 12 : 0);
+  }
+  const wall = wallClock(now, timeZone);
+  if (!wall) return undefined;
+  if (!date) {
+    const minutes = (hour * 60 + minute - (wall.hour * 60 + wall.minute) + 24 * 60) % (24 * 60);
+    const startOfMinute = now.getTime() - (now.getTime() % 60_000);
+    return new Date(startOfMinute + minutes * 60_000);
+  }
+  const month = MONTHS.indexOf(date[1]!.toLowerCase());
+  const day = Number(date[2]);
+  if (month < 0 || day < 1 || day > 31) return undefined;
+  const year = date[3] ? Number(date[3]) : wall.year;
+  // O instante cujo relógio no fuso marca aquela data e hora: parte da conta como se fosse UTC e
+  // corrige pela diferença do fuso naquele instante (duas vezes, por causa do horário de verão).
+  const target = Date.UTC(year, month, day, hour, minute);
+  let instant = target;
+  for (let pass = 0; pass < 2; pass++) {
+    const seen = wallClock(new Date(instant), timeZone);
+    if (!seen) return undefined;
+    instant += target - Date.UTC(seen.year, seen.month, seen.day, seen.hour, seen.minute);
+  }
+  return instant > now.getTime() ? new Date(instant) : undefined;
+}
+
+/** O que o relógio marca num fuso, num instante; undefined se o fuso não existe. */
+function wallClock(at: Date, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number } | undefined {
   try {
-    const parts = new Intl.DateTimeFormat("en-US", { timeZone: match[4]!.trim(), hour: "numeric", minute: "numeric", hourCycle: "h23" }).formatToParts(now);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      hourCycle: "h23",
+    }).formatToParts(at);
     const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
-    wall = { hour: part("hour"), minute: part("minute") };
+    return { year: part("year"), month: part("month") - 1, day: part("day"), hour: part("hour"), minute: part("minute") };
   } catch {
     return undefined;
   }
-  const minutes = (hour * 60 + minute - (wall.hour * 60 + wall.minute) + 24 * 60) % (24 * 60);
-  const startOfMinute = now.getTime() - (now.getTime() % 60_000);
-  return new Date(startOfMinute + minutes * 60_000);
 }
 
 export type ClaudeEvent =

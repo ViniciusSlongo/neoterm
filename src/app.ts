@@ -9,6 +9,7 @@ import { McpHub } from "./mcp/hub.ts";
 import { neotermTools } from "./mcp/tools.ts";
 import type { PlanUsage } from "./runner/claude.ts";
 import { RoutineRunner } from "./routines/runner.ts";
+import { PlanLimitResumes } from "./routines/resume.ts";
 import { closeInterruptedWork, Scheduler } from "./routines/scheduler.ts";
 import { TurnEngine } from "./runner/turn.ts";
 import { buildDashboard } from "./dashboard.ts";
@@ -21,6 +22,7 @@ export class Neoterm {
   readonly hub: McpHub;
   readonly groups: GroupEngine;
   readonly consults: Consults;
+  readonly resumes: PlanLimitResumes;
   readonly routines: RoutineRunner;
   readonly scheduler: Scheduler;
   readonly idle: IdleWatch;
@@ -39,8 +41,15 @@ export class Neoterm {
         ask: (caller, to, question) => this.consults.ask(caller, to, question),
       }),
     );
-    const engine = new TurnEngine({ db, bus, hub: this.hub, mcpUrl: () => this.#mcpUrl });
+    const engine = new TurnEngine({
+      db,
+      bus,
+      hub: this.hub,
+      mcpUrl: () => this.#mcpUrl,
+      settled: (spec, result) => this.resumes.settled(spec, result),
+    });
     this.core = { db, bus, engine, now };
+    this.resumes = new PlanLimitResumes(this.core, () => this.#planUsage);
     this.groups = new GroupEngine(this.core);
     this.consults = new Consults(this.core, {
       deliver: (delivery) => deliver(this.core, this.groups, delivery),

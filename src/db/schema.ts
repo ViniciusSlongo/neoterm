@@ -44,7 +44,8 @@ export type MessageMeta = {
   asksPerson?: boolean;
   /** Uma consulta de outro agente (ask_agent): quem perguntou. */
   fromAgent?: string;
-  notice?: "routine_failed" | "routine_disabled" | "group_stopped" | "agent_paused" | "followup" | "access_granted" | "compacted" | "delivery";
+  /** `plan_limit`: o plano chegou ao limite e o neoterm vai retomar o turno (é para a pessoa, não para o agente). */
+  notice?: "routine_failed" | "routine_disabled" | "group_stopped" | "agent_paused" | "followup" | "access_granted" | "compacted" | "delivery" | "plan_limit";
   /** Algo entregue ao agente (src/agents/deliver.ts): de quem é e o que é. */
   delivery?: { from: string; title: string };
   /** Numa resposta: quanto do contexto a sessão ocupava ao terminar, e a janela do modelo. */
@@ -56,6 +57,11 @@ export type RunTrigger = "chat" | "routine" | "followup" | "group" | "agent";
 export type RunStatus = "running" | "succeeded" | "failed" | "skipped";
 export type RoutineMode = "act" | "notify";
 export type FollowupStatus = "scheduled" | "running" | "done" | "skipped" | "cancelled";
+/**
+ * `agent`: o agente agendou (schedule_followup). `plan_limit`: o neoterm agendou, para retomar a
+ * sessão (o agente numa conversa) cujo turno parou no limite do plano (src/routines/resume.ts).
+ */
+export type FollowupKind = "agent" | "plan_limit";
 /**
  * Uma consulta entre agentes (ask_agent): na fila, rodando, e como terminou. `interrupted`: o motor
  * parou no meio; `cancelled`: quem perguntou saiu de cena antes de ela rodar.
@@ -187,6 +193,9 @@ export const followups = sqliteTable(
     instruction: text("instruction"),
     dueAt: at("due_at").notNull(),
     status: text("status").$type<FollowupStatus>().notNull().default("scheduled"),
+    kind: text("kind").$type<FollowupKind>().notNull().default("agent"),
+    /** Continua um turno que só avisava: o turno do retorno também só avisa. */
+    readOnly: flag("read_only").notNull().default(false),
     createdAt: createdAt(),
     finishedAt: at("finished_at"),
   },

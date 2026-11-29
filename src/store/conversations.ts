@@ -106,7 +106,8 @@ export async function withNotices(db: Database, conversationId: string, agentId:
         ),
       )
       .orderBy(asc(messages.createdAt))
-  ).filter((message) => message.meta.notice !== "followup");
+    // O aviso de que o neoterm vai retomar depois do limite do plano é para a pessoa.
+  ).filter((message) => message.meta.notice !== "followup" && message.meta.notice !== "plan_limit");
   if (notices.length === 0) return prompt;
   return `[Avisos do neoterm desde a sua última resposta]\n${notices.map((notice) => `- ${notice.text}`).join("\n")}\n\n${prompt}`;
 }

@@ -57,6 +57,9 @@ export type TurnSpec = {
   onEvent?: (event: TurnEvent) => void;
 };
 
+/** Como um turno terminou, para quem acompanha todos (a retomada depois do limite do plano). */
+export type TurnSettled = { ok: true } | { ok: false; error: string };
+
 export type TurnOutcome = {
   ok: boolean;
   text: string;
@@ -124,15 +127,24 @@ export class TurnEngine {
   readonly #bus: EventBus;
   readonly #hub: McpHub | undefined;
   readonly #mcpUrl: () => string | undefined;
+  readonly #settled: ((spec: TurnSpec, result: TurnSettled) => Promise<void>) | undefined;
   readonly #running = new Map<string, number>();
   /** A entrada dos turnos de conversa em andamento, por conversa. */
   readonly #inputs = new Map<string, TurnInput>();
 
-  constructor(deps: { db: Database; bus: EventBus; hub?: McpHub; mcpUrl?: () => string | undefined }) {
+  constructor(deps: {
+    db: Database;
+    bus: EventBus;
+    hub?: McpHub;
+    mcpUrl?: () => string | undefined;
+    /** Depois de todo turno, com a vez do agente ainda na mão. */
+    settled?: (spec: TurnSpec, result: TurnSettled) => Promise<void>;
+  }) {
     this.#db = deps.db;
     this.#bus = deps.bus;
     this.#hub = deps.hub;
     this.#mcpUrl = deps.mcpUrl ?? (() => undefined);
+    this.#settled = deps.settled;
   }
 
   /**
@@ -239,6 +251,7 @@ export class TurnEngine {
       const last = recorder.responses.at(-1);
       const durationMs = Date.now() - started;
       await db.update(runs).set({ status: "succeeded", durationMs, finishedAt: new Date() }).where(eq(runs.id, run.id));
+      await this.#afterTurn(spec, { ok: true });
       emit({ type: "done", messageId: last?.messageId ?? "", durationMs });
       return { ok: true, text: last?.text ?? "", runId: run.id, ...(last ? { messageId: last.messageId } : {}) };
     } catch (error) {
@@ -249,6 +262,8 @@ export class TurnEngine {
         .where(eq(runs.id, run.id));
       await recorder.saveResponse().catch(() => {});
       await recorder.end().catch(() => {});
+      // Depois da resposta gravada: o aviso de uma retomada entra na conversa depois do que ele disse.
+      await this.#afterTurn(spec, { ok: false, error: reason });
       emit({ type: "error", message: reason });
       const leftover = input.close();
       return { ok: false, text: recorder.responses.at(-1)?.text ?? "", error: reason, runId: run.id, ...(leftover.length ? { leftover } : {}) };
@@ -260,6 +275,15 @@ export class TurnEngine {
       if (left > 0) this.#running.set(slug, left);
       else this.#running.delete(slug);
       this.#bus.changed("agents");
+    }
+  }
+
+  /** Avisa quem acompanha todos os turnos; um erro ali não muda o resultado deste. */
+  async #afterTurn(spec: TurnSpec, result: TurnSettled): Promise<void> {
+    try {
+      await this.#settled?.(spec, result);
+    } catch (error) {
+      console.error(`depois do turno de ${spec.agent.slug}: ${errorMessage(error)}`);
     }
   }
 
