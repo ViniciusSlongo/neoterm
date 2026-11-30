@@ -81,6 +81,10 @@ const alive = (pid: number) => {
     return false;
   }
 };
+/** A promessa, ou "demorou" se ela não acabar em 5 s: um defeito que segure o login falha o teste em vez de travar o arquivo. */
+const within = <T>(promise: Promise<T>) =>
+  Promise.race([promise, new Promise<"demorou">((resolve) => setTimeout(() => resolve("demorou"), 5000).unref())]);
+const stateOf = (outcome: { state: string } | null | "demorou") => (outcome === "demorou" ? outcome : outcome?.state);
 type Account = { name: string; loggedIn: boolean };
 const accounts = async () => (await t.api<{ accounts: Account[] }>("/accounts")).body.accounts;
 const loggedIn = async (name: string) => (await accounts()).find((account) => account.name === name)?.loggedIn;
@@ -153,6 +157,43 @@ describe("entrar com uma conta pela tela: o motor", () => {
     assert.equal(connected.status, 422);
     assert.equal(connected.body.error, "conta3 já está conectada; para outra conta, use outro nome");
     assert.equal((await start("principal")).status, 422);
+  });
+
+  it("dois pedidos ao mesmo tempo: um abre o login; o outro é recusado, sem pasta nem processo", async () => {
+    const [a, b] = await Promise.all([start("racea"), start("raceb")]);
+    const opened = [a, b].filter((answer) => answer.status === 200);
+    const refused = [a, b].filter((answer) => answer.status === 422);
+    assert.equal(opened.length, 1, JSON.stringify([a, b]));
+    assert.equal(refused.length, 1, JSON.stringify([a, b]));
+    const winner = opened[0]!.body.login!.name;
+    const loser = winner === "racea" ? "raceb" : "racea";
+    assert.equal(refused[0]!.body.error, `o login da ${winner} ainda está esperando: termine no navegador ou cancele antes`);
+    assert.equal(existsSync(accountDir(loser)), false, "a pasta do recusado nem foi preparada");
+    const pid = await loginPid(winner);
+    assert.equal((await cancel()).body.login?.state, "cancelled");
+    assert.equal(alive(pid), false);
+  });
+
+  it("cancelar, ou parar o motor, enquanto o login começa: ele nem abre, e a trava é solta", async () => {
+    // O start marca a trava e espera a pasta da conta; o cancelamento chega nesse meio.
+    const starting = within(t.neoterm.logins.start("conta15"));
+    const cancelling = within(t.neoterm.logins.cancel());
+    assert.equal(stateOf(await starting), "cancelled");
+    assert.equal(stateOf(await cancelling), "cancelled");
+    assert.deepEqual(await view(), { name: "conta15", state: "cancelled", url: null, plan: null, duplicateOf: null });
+    assert.equal(existsSync(join(accountDir("conta15"), "login.pid")), false, "o login não abriu");
+    const again = await start("conta15");
+    assert.equal(again.body.login?.state, "waiting", "a trava foi solta");
+    const pid = await loginPid("conta15");
+    await cancel();
+    assert.equal(alive(pid), false);
+
+    const other = await startNeoterm();
+    const opening = within(other.neoterm.logins.start("conta16"));
+    const closing = other.close();
+    assert.equal(stateOf(await opening), "cancelled");
+    await closing;
+    assert.equal(existsSync(join(accountDir("conta16"), "login.pid")), false, "o login não abriu");
   });
 
   it("o login que passa do teto é cancelado, e o processo termina", async () => {

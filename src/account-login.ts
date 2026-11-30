@@ -40,11 +40,19 @@ export class AccountLogins {
   readonly #bus: EventBus;
   readonly #limitMs: number;
   #view: LoginView | null = null;
+  /**
+   * A conta do login em andamento, do começo do start (antes da primeira espera) até o fim dele estar
+   * contado. É a trava de um login por vez: marcada sem espera no meio, dois pedidos juntos não abrem dois.
+   */
+  #current: string | null = null;
   #child: ChildProcessWithoutNullStreams | null = null;
-  /** Quando o processo do login atual acabar e o fim dele estiver contado. */
+  /** Quando o login em andamento acabar e o fim dele estiver contado. */
   #done: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
-  /** Por que o processo foi encerrado por nós (o motivo vence o código de saída). */
+  /**
+   * Por que o login foi encerrado por nós (o motivo vence o código de saída). Pode chegar antes de o
+   * processo existir: aí o login nem abre.
+   */
   #ending: "cancelled" | "expired" | null = null;
 
   constructor(bus: EventBus, options: { limitMs?: number } = {}) {
@@ -59,18 +67,38 @@ export class AccountLogins {
 
   /** Começa o login de uma conta nova. Volta quando o link aparece (ou o login acaba antes). */
   async start(name: string): Promise<LoginView> {
-    if (this.#view?.state === "waiting") {
-      throw new AccountRefused(`o login da ${this.#view.name} ainda está esperando: termine no navegador ou cancele antes`);
+    if (this.#current) {
+      throw new AccountRefused(`o login da ${this.#current} ainda está esperando: termine no navegador ou cancele antes`);
     }
-    const existing = await findAccount(checkName(name));
-    if (existing && (await accountStatus(existing)).state === "logged-in") {
-      throw new AccountRefused(`${existing.name} já está conectada; para outra conta, use outro nome`);
+    // A trava, antes da primeira espera: um pedido que chegue durante as esperas abaixo é recusado acima.
+    this.#current = name;
+    this.#ending = null;
+    let finish = () => {};
+    this.#done = new Promise((resolve) => (finish = resolve));
+    const release = () => {
+      this.#current = null;
+      finish();
+    };
+    let account: Account;
+    try {
+      const existing = await findAccount(checkName(name));
+      if (existing && (await accountStatus(existing)).state === "logged-in") {
+        throw new AccountRefused(`${existing.name} já está conectada; para outra conta, use outro nome`);
+      }
+      account = await prepareAccount(name);
+    } catch (error) {
+      release();
+      throw error;
     }
-    const account = await prepareAccount(name);
+    // Cancelado (ou o motor parou) enquanto a pasta era preparada: o login nem abre.
+    if (this.#ending) {
+      this.#set({ name: account.name, state: this.#ending, url: null, plan: null, duplicateOf: null });
+      release();
+      return this.view()!;
+    }
     this.#set({ name: account.name, state: "waiting", url: null, plan: null, duplicateOf: null });
     const child = spawn(CLAUDE_BIN, ["auth", "login"], { env: { ...process.env, ...accountEnv(account) }, stdio: ["pipe", "pipe", "pipe"] });
     this.#child = child;
-    this.#ending = null;
     child.stdin.on("error", () => {});
     let output = "";
     const linked = new Promise<void>((resolve) => {
@@ -88,8 +116,6 @@ export class AccountLogins {
       child.once("error", () => resolve());
     });
     let settled = false;
-    let finish = () => {};
-    this.#done = new Promise((resolve) => (finish = resolve));
     const ended = (code: number | null) => {
       if (settled) return;
       settled = true;
@@ -98,7 +124,7 @@ export class AccountLogins {
           console.error(`login da ${account.name}: ${error instanceof Error ? error.message : String(error)}`);
           if (this.#view?.state === "waiting") this.#set({ ...this.#view, state: "failed" });
         })
-        .finally(finish);
+        .finally(release);
     };
     child.once("close", (code) => ended(code));
     child.once("error", () => ended(null));
@@ -117,22 +143,24 @@ export class AccountLogins {
     return this.view()!;
   }
 
-  /** Cancela o login que espera e volta quando o processo dele acabou. Sem login esperando, não faz nada. */
+  /** Cancela o login em andamento e volta quando ele acabou. Sem login em andamento, não faz nada. */
   async cancel(): Promise<LoginView | null> {
     this.#stop("cancelled");
     await this.#done;
     return this.view();
   }
 
-  /** O motor está parando: o login que espera é encerrado. */
+  /** O motor está parando: o login em andamento é encerrado (ou nem abre, se ainda está começando). */
   stop(): void {
     this.#stop("cancelled");
   }
 
   #stop(reason: "cancelled" | "expired"): void {
-    const child = this.#child;
-    if (this.#view?.state !== "waiting" || !child) return;
+    if (!this.#current || this.#ending) return;
     this.#ending = reason;
+    // Ainda começando, sem processo: o start vê o motivo e não abre o login.
+    const child = this.#child;
+    if (!child) return;
     child.kill("SIGTERM");
     setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
