@@ -515,6 +515,30 @@ describe("o aviso da revisão presa aponta para onde está o veredito", () => {
   });
 });
 
+/** A TUI de verdade sobre o motor de teste, com o que os testes da tela usam. */
+function openTui(cwd: string) {
+  const ui = render(h(App, { api: httpApi(t.base), cwd, readClipboardImage: async () => null }));
+  const frame = () => ui.lastFrame() ?? "";
+  const seen = (pattern: RegExp | string, timeoutMs = 8000) =>
+    waitFor(() => (typeof pattern === "string" ? frame().includes(pattern) : pattern.test(frame())), timeoutMs).catch(() => {
+      throw new Error(`não apareceu na tela: ${pattern}\n---\n${frame()}`);
+    });
+  const press = async (...keys: string[]) => {
+    for (const key of keys) {
+      ui.stdin.write(key);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+  };
+  return { frame, seen, press, write: (key: string) => ui.stdin.write(key), unmount: () => ui.unmount() };
+}
+
+/** A coluna em que começa o texto de uma linha da tela, depois da lateral (o "│"). */
+function textColumn(line: string): number {
+  const bar = line.indexOf("│");
+  const content = line.slice(bar + 1);
+  return bar + 1 + (content.length - content.trimStart().length);
+}
+
 describe("a tela de revisões", () => {
   it("abre pela tecla e pelo comando, mostra a lista e o detalhe, e se atualiza sozinha", async () => {
     const project = projectRepo("projeto-tela");
@@ -533,18 +557,7 @@ describe("a tela de revisões", () => {
     await round("teo", { expectation, commit, base: project.base, request: "x", tested: "y" }, answer(changes), "teo leu a tela");
     const review = (await reviewOf(expectation)).number;
 
-    const ui = render(h(App, { api: httpApi(t.base), cwd: project.folder, readClipboardImage: async () => null }));
-    const frame = () => ui.lastFrame() ?? "";
-    const seen = (pattern: RegExp | string, timeoutMs = 8000) =>
-      waitFor(() => (typeof pattern === "string" ? frame().includes(pattern) : pattern.test(frame())), timeoutMs).catch(() => {
-        throw new Error(`não apareceu na tela: ${pattern}\n---\n${frame()}`);
-      });
-    const press = async (...keys: string[]) => {
-      for (const key of keys) {
-        ui.stdin.write(key);
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-    };
+    const { frame, seen, press, unmount } = openTui(project.folder);
     try {
       await seen("AGENTES");
       // Pelo comando.
@@ -573,14 +586,150 @@ describe("a tela de revisões", () => {
       await seen("↑↓ enter abre · e edita");
       await press("v");
       await seen("↑↓ escolhe · enter abre · esc lateral");
-      // Com a tela aberta, um pedido novo aparece sozinho.
+      // Com a tela aberta, um pedido novo aparece sozinho, no topo; o cursor, que ninguém mexeu,
+      // continua na revisão que marcava.
       const another = await register("lia", project.folder, "pedido com a tela aberta");
       const next = project.commit("outra");
       await round("lia", { expectation: another, commit: next, base: project.base, request: "x", tested: "y" }, answer(verdict(next, 1)), "lia leu com a tela aberta");
-      await seen(/› \d+  pedido com a tela aberta/);
+      const newer = (await reviewOf(another)).number;
+      await seen(new RegExp(`  ${newer}  pedido com a tela aberta`));
       await seen(/rodada 1 · mudanças \(1 bloqueia\) · hoje \d\d:\d\d · lia · projeto-/);
+      await seen(new RegExp(`› ${review}  a tela de revisões`));
+      assert.doesNotMatch(frame(), new RegExp(`› ${newer}  `));
+      const lines = frame().split("\n");
+      assert.ok(
+        lines.findIndex((line) => line.includes(`${newer}  pedido com a tela aberta`)) < lines.findIndex((line) => line.includes(`${review}  a tela de revisões`)),
+        "a nova fica acima",
+      );
+      // ↑ marca a nova; enter abre a marcada.
+      await press("\x1b[A");
+      await seen(new RegExp(`› ${newer}  pedido com a tela aberta`));
+      await press("\r");
+      await seen(new RegExp(`revisões  · revisão ${newer} · lia`));
     } finally {
-      ui.unmount();
+      unmount();
+    }
+  });
+
+  it("no detalhe, as linhas de continuação de um item longo, os sub-itens e a evidência ficam alinhados sob o texto", async () => {
+    const project = projectRepo("projeto-recuo");
+    const long = `**Objetivo.** Ver o recuo dos itens longos.
+
+**Resultados esperados.**
+- E1. Um item longo, que quebra em várias linhas na tela de revisões porque tem texto demais para caber numa linha só da janela, e ainda tem sub-itens:
+  - o primeiro sub-item;
+  - o segundo sub-item.
+- E2. Um item curto.
+
+**Como verificar.**
+- E1. Abrir a tela.
+- E2. Abrir a tela.
+
+**Fora de escopo.** O resto.
+`;
+    setScript({ teo: call("register_expectation", { title: "recuo dos itens", folder: project.folder, text: long }) });
+    const expectation = Number(/Expectativa (\d+) registrada/.exec((await t.neoterm.chat("teo", "registra")).text)![1]);
+    const commit = project.commit("muda");
+    const evidence = "uma evidência comprida o bastante para quebrar em mais de uma linha na janela do teste, alinhada sob o texto do item";
+    const value = verdict(commit, 1, {
+      expectativa: [
+        { id: "E1", resultado: "nao_atendido", evidencia: evidence },
+        { id: "E2", resultado: "atendido", evidencia: "ok" },
+      ],
+    });
+    await round("teo", { expectation, commit, base: project.base, request: "x", tested: "y" }, answer(value), "teo leu o recuo");
+    const review = (await reviewOf(expectation)).number;
+
+    const { frame, seen, press, unmount } = openTui(project.folder);
+    try {
+      await seen("AGENTES");
+      await press("\x1b");
+      await seen("↑↓ enter abre · e edita");
+      await press("v");
+      await seen(new RegExp(`› ${review}  recuo dos itens`));
+      await press("\r");
+      await seen("EXPECTATIVA · veredito da rodada 1");
+      await seen("o segundo sub-item.");
+      const lines = frame().split("\n");
+      const first = lines.findIndex((line) => line.includes("✗ E1 Um item longo"));
+      assert.ok(first >= 0, frame());
+      const column = lines[first]!.indexOf("Um item longo");
+      // Do texto do E1 até o E2: a continuação, os sub-itens e a evidência começam na mesma coluna.
+      const last = lines.findIndex((line) => line.includes("✓ E2 Um item curto"));
+      const block = lines.slice(first + 1, last);
+      assert.ok(block.length >= 5, `o E1 ocupa várias linhas\n${frame()}`);
+      for (const line of block) assert.equal(textColumn(line), column, `alinhada sob o texto:\n${line}\n---\n${frame()}`);
+      assert.ok(block.some((line) => line.includes("- o primeiro sub-item;")));
+      assert.ok(block.some((line) => line.includes("uma evidência comprida")));
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe("a lista mostra todas as revisões", () => {
+  const OLD = 105;
+  // As revisões com rodada: no fluxo real, a revisão nasce com a rodada 1; neste arquivo, alguns
+  // testes gravam revisões sem rodada, que a lista não mostra.
+  const withRounds = async () => new Set((await t.db.select({ number: reviewRounds.reviewNumber }).from(reviewRounds)).map((row) => row.number)).size;
+  before(async () => {
+    // 105 revisões antigas, gravadas à mão, com a atividade em janeiro: ficam no fim da lista.
+    const lia = await ensureAgentRow(t.db, "lia");
+    const conversation = await mainConversation(t.db, lia.id);
+    const folder = makeFolder("projeto-antigas");
+    for (let n = 1; n <= OLD; n++) {
+      const [expectation] = await t.db.insert(expectations).values({ title: `antiga ${n}`, folder, agentId: lia.id, agentSlug: "lia" }).returning();
+      const [review] = await t.db
+        .insert(reviews)
+        .values({ expectationNumber: expectation!.number, agentId: lia.id, agentSlug: "lia", folder, sessionId: crypto.randomUUID() })
+        .returning();
+      const at = new Date(Date.UTC(2026, 0, 1, 12, n));
+      await t.db.insert(reviewRounds).values({
+        reviewNumber: review!.number,
+        round: 1,
+        expectationVersion: 1,
+        commit: "c".repeat(40),
+        base: "c".repeat(40),
+        request: "x",
+        tested: "y",
+        conversationId: conversation.id,
+        status: "done",
+        verdictStatus: "aprovado",
+        blockers: 0,
+        delivery: "done",
+        findingsRecorded: true,
+        createdAt: at,
+        startedAt: at,
+        finishedAt: at,
+      });
+    }
+  });
+
+  it("GET /reviews devolve todas; com limit, só as mais recentes; limit inválido é recusado", async () => {
+    const total = await withRounds();
+    assert.ok(total > 100 + 5);
+    const all = (await t.api<{ reviews: { number: number; title: string; at: string }[] }>("/reviews")).body.reviews;
+    assert.equal(all.length, total);
+    assert.equal(all.at(-1)?.title, "antiga 1", "a mais antiga no fim");
+    const three = (await t.api<{ reviews: { number: number }[] }>("/reviews?limit=3")).body.reviews;
+    assert.deepEqual(three.map((entry) => entry.number), all.slice(0, 3).map((entry) => entry.number));
+    for (const bad of ["0", "-2", "abc", "1.5"]) assert.equal((await t.api(`/reviews?limit=${bad}`)).status, 400, bad);
+  });
+
+  it("a tela diz o total, e descendo o cursor chega à mais antiga", async () => {
+    const total = await withRounds();
+    const oldest = (await t.api<{ reviews: { number: number }[] }>("/reviews")).body.reviews.at(-1)!.number;
+    const { seen, press, write, unmount } = openTui(makeFolder("tela-todas"));
+    try {
+      await seen("AGENTES");
+      await press("\x1b");
+      await seen("↑↓ enter abre · e edita");
+      await press("v");
+      await seen(`${total} revisões`);
+      for (let step = 0; step < total + 5; step++) write("\x1b[B");
+      await seen(new RegExp(`› ${oldest}  antiga 1\n`));
+    } finally {
+      unmount();
     }
   });
 });

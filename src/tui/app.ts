@@ -626,7 +626,10 @@ export function App({
 
   // ---------- revisões: a lista e o detalhe de uma ----------
   const [reviewList, setReviewList] = useState<ReviewSummary[] | null>(null);
-  const [reviewIndex, setReviewIndex] = useState(0);
+  // O cursor marca uma revisão (pelo número), não uma posição: quando a lista se atualiza sozinha e
+  // uma revisão nova entra no topo, ele continua na mesma.
+  const [reviewMarked, setReviewMarked] = useState<number | null>(null);
+  const reviewAt = (list: readonly ReviewSummary[], marked: number | null) => Math.max(list.findIndex((entry) => entry.number === marked), 0);
   const [reviewOpen, setReviewOpen] = useState<number | null>(null);
   const [reviewData, setReviewData] = useState<ReviewDetail | null>(null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
@@ -639,6 +642,8 @@ export function App({
       (list) => {
         if (!alive) return;
         setReviewList(list);
+        // Sem nada marcado (a primeira vez), marca a mais recente.
+        setReviewMarked((marked) => (list.some((entry) => entry.number === marked) ? marked : (list[0]?.number ?? null)));
         setReviewsError(null);
       },
       (error: Error) => alive && setReviewsError(error.message),
@@ -681,11 +686,12 @@ export function App({
       return;
     }
     if (key.escape || key.tab) return setFocus("sidebar");
-    const last = Math.max((reviewList?.length ?? 0) - 1, 0);
-    if (key.upArrow || input === "k") return setReviewIndex((value) => Math.max(Math.min(value, last) - 1, 0));
-    if (key.downArrow || input === "j") return setReviewIndex((value) => Math.min(value + 1, last));
+    const list = reviewList ?? [];
+    const step = (by: number) => (marked: number | null) => list[Math.min(Math.max(reviewAt(list, marked) + by, 0), list.length - 1)]?.number ?? marked;
+    if (key.upArrow || input === "k") return setReviewMarked(step(-1));
+    if (key.downArrow || input === "j") return setReviewMarked(step(1));
     if (key.return) {
-      const chosen = reviewList?.[Math.min(reviewIndex, last)];
+      const chosen = list[reviewAt(list, reviewMarked)];
       if (!chosen) return;
       setReviewData(null);
       setPageTop(0);
@@ -2026,7 +2032,7 @@ export function App({
         ? reviewData
           ? renderReviewDetail(reviewData, { width: mainWidth - 3, timeZone, now: new Date() })
           : h(Text, { color: reviewsError ? theme.red : theme.muted }, reviewsError ? `não carreguei a revisão: ${reviewsError}` : "carregando a revisão…")
-        : renderReviewList(reviewList, { index: reviewIndex, height: Math.max(viewport.height, 2), timeZone, now: new Date(), error: reviewsError })
+        : renderReviewList(reviewList, { index: reviewList ? reviewAt(reviewList, reviewMarked) : 0, height: Math.max(viewport.height, 2), timeZone, now: new Date(), error: reviewsError })
       : isIntegrations
       ? renderIntegrations(integrations, { loading: integrationsLoading, error: integrationsError })
       : dashboard

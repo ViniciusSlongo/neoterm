@@ -100,17 +100,23 @@ export function renderReviewDetail(detail: ReviewDetail, options: { width: numbe
   section("s-items", detail.verdictRound ? `EXPECTATIVA · veredito da rodada ${detail.verdictRound}` : "EXPECTATIVA · sem veredito ainda");
   for (const item of detail.items) {
     const result = item.result ? RESULTS[item.result] : undefined;
+    // O texto numa coluna própria: as linhas de continuação de um item longo e a evidência ficam
+    // alinhadas sob o começo dele, depois do "✓ E1 ".
     lines.push(
       h(
-        Text,
-        { key: `i-${item.id}`, wrap: "wrap" },
-        h(Text, { color: result?.color ?? theme.muted }, ` ${result?.glyph ?? "—"} `),
-        h(Text, { bold: true }, `${item.id} `),
-        item.expected,
-        item.pending ? h(Text, { color: theme.muted }, " (pendente)") : "",
+        Box,
+        { key: `i-${item.id}`, flexDirection: "row" },
+        // A marca e o id num texto só: em dois textos lado a lado, com o texto do item longo, o espaço
+        // entre eles se perdia (" ✗E1  ").
+        h(Text, null, h(Text, { color: result?.color ?? theme.muted }, ` ${result?.glyph ?? "—"} `), h(Text, { bold: true }, `${item.id} `)),
+        h(
+          Box,
+          { flexDirection: "column", flexGrow: 1, flexShrink: 1 },
+          h(Text, { wrap: "wrap" }, item.expected, item.pending ? h(Text, { color: theme.muted }, " (pendente)") : ""),
+          item.evidence ? h(Text, { color: theme.muted, wrap: "wrap" }, item.evidence) : null,
+        ),
       ),
     );
-    if (item.evidence) lines.push(h(Box, { key: `e-${item.id}`, paddingLeft: 7 }, h(Text, { color: theme.muted, wrap: "wrap" }, item.evidence)));
   }
 
   section("s-rounds", "RODADAS");

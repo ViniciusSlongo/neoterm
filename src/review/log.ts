@@ -75,8 +75,11 @@ function stateOf(round: Pick<RoundRow, "status" | "verdictStatus">): RoundState 
 
 const iso = (date: Date | null) => (date ? date.toISOString() : null);
 
-/** As revisões, da atividade mais recente para a mais antiga, com a última rodada de cada uma. */
-export async function listReviews(db: Database, limit = 100): Promise<ReviewSummary[]> {
+/**
+ * As revisões, da atividade mais recente para a mais antiga, com a última rodada de cada uma: todas,
+ * ou só as `limit` mais recentes.
+ */
+export async function listReviews(db: Database, limit?: number): Promise<ReviewSummary[]> {
   const activity = sql`coalesce(${reviewRounds.finishedAt}, ${reviewRounds.startedAt}, ${reviewRounds.createdAt})`;
   const rows = await db
     .select({ review: reviews, title: expectations.title, round: reviewRounds })
@@ -87,7 +90,8 @@ export async function listReviews(db: Database, limit = 100): Promise<ReviewSumm
       sql`${reviewRounds.reviewNumber} = ${reviews.number} and ${reviewRounds.round} = (select max(last.round) from review_rounds last where last.review_number = ${reviews.number})`,
     )
     .orderBy(desc(activity), desc(reviews.number))
-    .limit(Math.min(Math.max(limit, 1), 500));
+    // No SQLite, LIMIT -1 é sem limite.
+    .limit(limit ?? -1);
   return rows.map((row) => summaryOf(row.review, row.title, row.round));
 }
 

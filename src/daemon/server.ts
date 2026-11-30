@@ -376,7 +376,12 @@ export function createApp(neoterm: Neoterm): Hono {
     }
   });
   // O log das revisões (Parte 4): a lista e o detalhe de uma, para a tela de revisões.
-  app.get("/reviews", async (c) => c.json({ reviews: await listReviews(db, Number(c.req.query("limit") ?? 100) || 100) }));
+  app.get("/reviews", async (c) => {
+    const raw = c.req.query("limit");
+    const limit = raw === undefined ? undefined : Number(raw);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new BadRequest("limit é um inteiro a partir de 1");
+    return c.json({ reviews: await listReviews(db, limit) });
+  });
   app.get("/reviews/:number", async (c) => {
     const number = Number(c.req.param("number"));
     if (!Number.isInteger(number) || number < 1) throw new BadRequest("o número da revisão é um inteiro");
