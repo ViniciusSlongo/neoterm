@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, count, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Database } from "../db/client.ts";
 import { type ConsultStatus, consults } from "../db/schema.ts";
@@ -199,6 +199,11 @@ export async function expireConsult(db: Database, id: string, error: string, now
     .where(and(eq(consults.id, id), eq(consults.status, "queued")))
     .returning();
   return row;
+}
+
+/** A conta do Claude mudou: as perguntas adiadas pelo limite do plano da conta anterior voltam a valer já. */
+export async function releaseDeferred(db: Database, now: Date): Promise<void> {
+  await db.update(consults).set({ notBefore: null }).where(and(eq(consults.status, "queued"), gt(consults.notBefore, now)));
 }
 
 /** Parou no limite do plano: volta para a fila até `until`, na mesma posição. */

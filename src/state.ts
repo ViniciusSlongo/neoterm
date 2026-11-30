@@ -35,11 +35,19 @@ export type NeotermState = {
   groups: { slug: string; folder: string; members: string[]; coordinator: string | null; busy: boolean; waiting: boolean }[];
   today: { at: string; time: string; routine: string; agent: string; group: string | null; status: TodayStatus }[];
   attention: AttentionItem[];
+  /** O uso do plano da conta do Claude em uso. */
   planUsage: PlanUsage | null;
+  /** A conta do Claude em uso, e quantas há (a principal conta). */
+  account: { name: string; count: number };
   timezone: string;
 };
 
-export async function buildState(core: Core, groupsEngine: GroupEngine, planUsage: PlanUsage | null): Promise<NeotermState> {
+export async function buildState(
+  core: Core,
+  groupsEngine: GroupEngine,
+  planUsage: PlanUsage | null,
+  account: NeotermState["account"] = { name: "principal", count: 1 },
+): Promise<NeotermState> {
   const { db, engine } = core;
   const now = core.now();
   const settings = await readSettings();
@@ -115,6 +123,7 @@ export async function buildState(core: Core, groupsEngine: GroupEngine, planUsag
     today,
     attention,
     planUsage,
+    account,
     timezone: settings.timezone,
   };
 }

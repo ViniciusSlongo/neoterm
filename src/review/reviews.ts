@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { and, asc, count, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Delivery } from "../agents/deliver.ts";
 import { raiseAttention, resolveAttentionOf } from "../attention.ts";
 import { readSettings } from "../config.ts";
@@ -13,6 +13,7 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
+import { type Account, activeAccount } from "../accounts.ts";
 import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
 import { conversationById } from "../store/conversations.ts";
@@ -252,6 +253,19 @@ export class Reviews {
     this.#kick();
   }
 
+  /**
+   * A conta do Claude mudou (src/accounts.ts): o limite que pausava as revisões era o da conta
+   * anterior. As rodadas que esperavam a renovação voltam para a fila agora.
+   */
+  async retryNow(): Promise<void> {
+    this.#pausedUntil = 0;
+    await this.#core.db
+      .update(reviewRounds)
+      .set({ notBefore: null })
+      .where(and(eq(reviewRounds.status, "queued"), gt(reviewRounds.notBefore, this.#core.now())));
+    this.#kick();
+  }
+
   stop(): void {
     this.#stopped = true;
     for (const abort of this.#aborts) abort.abort();
@@ -338,7 +352,9 @@ export class Reviews {
     }
     const { version } = await getVersion(db, review.expectationNumber, round.expectationVersion);
     const context = { round: round.round, commit: round.commit, items: version.items };
-    const turn = (prompt: string, opening: boolean) => this.#turn(review, round, prompt, { pluginDir: skills.pluginDir, model: settings.defaultModel, opening });
+    // A conta em uso quando a rodada começa: a rodada inteira (e a correção) roda nela.
+    const account = await activeAccount(settings);
+    const turn = (prompt: string, opening: boolean) => this.#turn(review, round, prompt, { pluginDir: skills.pluginDir, model: settings.defaultModel, opening, account });
 
     let text = round.output;
     if (!text) {
@@ -380,7 +396,7 @@ export class Reviews {
   }
 
   /** Um turno do revisor na sessão da revisão. */
-  async #turn(review: Review, round: ReviewRound, prompt: string, options: { pluginDir: string; model: string; opening: boolean }): Promise<Turn> {
+  async #turn(review: Review, round: ReviewRound, prompt: string, options: { pluginDir: string; model: string; opening: boolean; account: Account }): Promise<Turn> {
     const { db, bus, now } = this.#core;
     const [current] = await db.select().from(reviews).where(eq(reviews.number, review.number));
     const session = current ?? review;
@@ -406,6 +422,7 @@ export class Reviews {
         sessionId: session.sessionId,
         resume: session.sessionStarted,
         agent: `revisor-${session.number}`,
+        account: options.account,
         input,
         signal: abort.signal,
       })) {
@@ -419,7 +436,7 @@ export class Reviews {
             round.promptSent = true;
           }
         }
-        if (event.type === "plan_usage") bus.emit({ type: "plan_usage", usage: event.usage });
+        if (event.type === "plan_usage") bus.emit({ type: "plan_usage", usage: event.usage, account: options.account.name });
         if (event.type === "result") {
           if (!event.ok) {
             failure = event.text || "o revisor parou sem responder";

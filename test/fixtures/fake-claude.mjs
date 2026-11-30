@@ -46,16 +46,34 @@ const option = (name) => {
 };
 // `claude auth status|login`: o login fica num arquivo em FAKE_CLAUDE_STATE (FAKE_LOGGED_OUT=1 começa sem).
 if (argv[0] === "auth") {
-  const { existsSync: exists, mkdirSync: mkdir, writeFileSync: write } = await import("node:fs");
+  const { existsSync: exists, mkdirSync: mkdir, rmSync: remove, writeFileSync: write } = await import("node:fs");
   const { join: joinPath } = await import("node:path");
-  const dir = process.env.FAKE_CLAUDE_STATE ?? ".fake-claude";
+  // Numa conta do neoterm (CLAUDE_CONFIG_DIR), o login fica na pasta dela e começa sem; na de sempre,
+  // começa com login, salvo FAKE_LOGGED_OUT=1.
+  const account = process.env.CLAUDE_CONFIG_DIR;
+  const dir = account ?? process.env.FAKE_CLAUDE_STATE ?? ".fake-claude";
   const flag = joinPath(dir, "logged-in");
-  const loggedIn = exists(flag) || process.env.FAKE_LOGGED_OUT !== "1";
+  const loggedIn = exists(flag) || (!account && process.env.FAKE_LOGGED_OUT !== "1");
+  // Cada comando de login fica registrado, com a pasta da conta: os testes conferem o logout.
+  if (process.env.FAKE_CLAUDE_STATE) {
+    const { appendFileSync: append } = await import("node:fs");
+    mkdir(process.env.FAKE_CLAUDE_STATE, { recursive: true });
+    append(joinPath(process.env.FAKE_CLAUDE_STATE, "auth.jsonl"), `${JSON.stringify({ command: argv[1], configDir: account ?? null })}\n`);
+  }
+  if (argv[1] === "logout") {
+    remove(flag, { force: true });
+    process.stdout.write("Successfully logged out.\n");
+    process.exit(0);
+  }
   if (argv[1] === "status") {
     process.stdout.write(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro", email: "x@y.z" } : { loggedIn: false }));
     process.exit(loggedIn ? 0 : 1);
   }
   if (argv[1] === "login") {
+    if (process.env.FAKE_LOGIN_FAILS === "1") {
+      process.stdout.write("Login cancelado.\n");
+      process.exit(1);
+    }
     mkdir(dir, { recursive: true });
     write(flag, "1");
     process.stdout.write("Login successful.\n");
@@ -126,7 +144,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 appendFileSync(
   join(state, "calls.jsonl"),
-  `${JSON.stringify({ agent, cwd: process.cwd(), args: argv, prompt, system, at: Date.now() })}\n`,
+  `${JSON.stringify({ agent, cwd: process.cwd(), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, args: argv, prompt, system, at: Date.now() })}\n`,
 );
 
 if (resume && !existsSync(sessionFile)) {

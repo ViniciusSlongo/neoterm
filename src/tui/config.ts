@@ -3,8 +3,9 @@ import { createElement as h, type ReactNode } from "react";
 import { ACCENTS, theme } from "./theme.ts";
 
 /*
- * A tela de configuração: a cor de destaque da interface (com prévia ao passar por cada uma) e o
- * modelo padrão dos agentes. Uma linha por opção: as cores prontas, uma personalizada e o modelo.
+ * A tela de configuração: a cor de destaque da interface (com prévia ao passar por cada uma), o
+ * modelo padrão dos agentes e a conta do Claude em uso. Uma linha por opção: as cores prontas, uma
+ * personalizada, o modelo e a conta.
  */
 
 export const MODEL_OPTIONS = [
@@ -13,10 +14,24 @@ export const MODEL_OPTIONS = [
   { value: "claude-haiku-5-5", label: "haiku" },
 ];
 
-/** As linhas da tela, na ordem: cada cor pronta, a personalizada e o modelo. */
-export const CONFIG_ROWS = ACCENTS.length + 2;
+/** As linhas da tela, na ordem: cada cor pronta, a personalizada, o modelo e a conta. */
+export const CONFIG_ROWS = ACCENTS.length + 3;
 export const CUSTOM_ROW = ACCENTS.length;
 export const MODEL_ROW = ACCENTS.length + 1;
+export const ACCOUNT_ROW = ACCENTS.length + 2;
+
+/**
+ * A linha da tela em que fica cada opção (a primeira é a 0), para a tela rolar até a escolhida num
+ * terminal baixo. Acompanha o desenho de renderConfig: o respiro do topo, o título das cores, as
+ * cores, a personalizada, o erro (se há), e cada seção seguinte com uma linha em branco e o título.
+ */
+export function configRowLine(index: number, hasError: boolean): number {
+  const custom = 2 + CUSTOM_ROW;
+  if (index <= CUSTOM_ROW) return 2 + index;
+  const model = custom + (hasError ? 1 : 0) + 3;
+  if (index === MODEL_ROW) return model;
+  return model + 3;
+}
 
 export type ConfigView = {
   index: number;
@@ -25,6 +40,8 @@ export type ConfigView = {
   /** Digitando uma cor personalizada: o que já foi digitado. */
   typing: string | null;
   model: string;
+  /** As contas do Claude e a em uso; null enquanto carrega. */
+  accounts: { names: string[]; active: string } | null;
   focused: boolean;
   error: string | null;
 };
@@ -80,6 +97,28 @@ export function renderConfig(view: ConfigView): ReactNode {
           : h(Text, { key: option.value, color: theme.muted }, ` ${option.label} `),
       ]),
       h(Text, { color: theme.muted }, "   ←→ troca · vale para agentes sem modelo no AGENT.md"),
+    ),
+  );
+
+  lines.push(h(Box, { key: "t-conta", marginTop: 1 }, h(Text, { color: theme.muted, bold: true }, "CONTA DO CLAUDE")));
+  const accounts = view.accounts;
+  lines.push(
+    row(
+      ACCOUNT_ROW,
+      " ",
+      ...(accounts
+        ? accounts.names.flatMap((name, position) => [
+            position > 0 ? "  " : "",
+            name === accounts.active
+              ? h(Text, { key: name, backgroundColor: theme.accent, color: theme.onAccent, bold: true }, ` ${name} `)
+              : h(Text, { key: name, color: theme.muted }, ` ${name} `),
+          ])
+        : [h(Text, { key: "carregando", color: theme.muted }, "carregando…")]),
+      h(
+        Text,
+        { color: theme.muted },
+        accounts && accounts.names.length > 1 ? "   ←→ troca · os próximos turnos rodam nela" : "   para entrar com mais uma: neoterm account add <nome>",
+      ),
     ),
   );
 

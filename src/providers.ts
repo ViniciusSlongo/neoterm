@@ -24,9 +24,12 @@ export type Provider = {
 
 type Run = { code: number | null; stdout: string };
 
-function capture(command: string, args: string[]): Promise<Run> {
+/** O ambiente a mais de uma chamada (a pasta de configuração de uma conta, src/accounts.ts). */
+export type ExtraEnv = Record<string, string>;
+
+export function capture(command: string, args: string[], extra: ExtraEnv = {}): Promise<Run> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...extra } });
     let stdout = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
     child.once("error", () => resolve({ code: null, stdout }));
@@ -34,9 +37,9 @@ function capture(command: string, args: string[]): Promise<Run> {
   });
 }
 
-function interactive(command: string, args: string[]): Promise<boolean> {
+export function interactive(command: string, args: string[], extra: ExtraEnv = {}): Promise<boolean> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: "inherit" });
+    const child = spawn(command, args, { stdio: "inherit", env: { ...process.env, ...extra } });
     child.once("error", () => resolve(false));
     child.once("close", (code) => resolve(code === 0));
   });

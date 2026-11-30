@@ -17,6 +17,7 @@ import { planReset, removeAgent, reset, setPaused } from "../agents/lifecycle.ts
 import { NOTES_MAX_LENGTH, readNotes, writeNotes } from "../agents/notes.ts";
 import { Neoterm } from "../app.ts";
 import { resolveAttention } from "../attention.ts";
+import { AccountRefused } from "../accounts.ts";
 import { DAEMON_PORT, readSettings, writeSettings } from "../config.ts";
 import { listIntegrations } from "../integrations.ts";
 import { agentProcesses, stopProcesses } from "../processes.ts";
@@ -62,6 +63,7 @@ const SettingsPatch = z.object({
   defaultModel: z.string().min(1).optional(),
   notesPinned: z.boolean().optional(),
 });
+const UseAccount = z.object({ name: z.string().min(1) });
 const StopProcesses = z.object({ pids: z.array(z.number().int().positive()).optional(), all: z.boolean().optional() });
 const GroupPatch = z.object({
   folder: z.string().min(1).optional(),
@@ -132,7 +134,8 @@ export function createApp(neoterm: Neoterm): Hono {
       error instanceof GroupProblem ||
       error instanceof RoutineRefused ||
       error instanceof FollowupRefused ||
-      error instanceof ExpectationRefused
+      error instanceof ExpectationRefused ||
+      error instanceof AccountRefused
     ) {
       return c.json({ error: error.message }, 422);
     }
@@ -145,6 +148,13 @@ export function createApp(neoterm: Neoterm): Hono {
   app.get("/dashboard", async (c) => c.json(await neoterm.dashboard()));
   // As preferências: a cor da interface e o modelo padrão dos agentes.
   app.get("/settings", async (c) => c.json(await readSettings()));
+  // As contas do Claude (src/accounts.ts): a lista, e a troca. Entrar numa conta nova é no terminal
+  // (neoterm account add), pelo login do próprio Claude Code.
+  app.get("/accounts", async (c) => c.json({ accounts: await neoterm.accounts() }));
+  app.post("/accounts/use", async (c) => {
+    const { name } = await body(c.req.raw, UseAccount);
+    return c.json({ account: await neoterm.useAccount(name) });
+  });
   app.patch("/settings", async (c) => {
     const patch = await body(c.req.raw, SettingsPatch);
     const current = await readSettings();

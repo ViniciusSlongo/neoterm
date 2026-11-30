@@ -38,6 +38,12 @@ ${muted("grupos")}
   neoterm group say <grupo> <mensagem>  escreve no grupo e acompanha a conversa
 
   neoterm attention                     o que precisa de você
+
+${muted("contas do Claude")}
+  neoterm account list                  as contas, a em uso, o plano e o uso de cada uma
+  neoterm account add <nome>            entra com mais uma conta (o login abre no navegador)
+  neoterm account use <nome>            os próximos turnos rodam nesta conta (principal: a de sempre)
+  neoterm account remove <nome>         sai do login da conta e apaga a pasta dela
 `;
 
 type MessageView = {
@@ -92,6 +98,11 @@ async function main(argv: string[]): Promise<number> {
       return groupCommand(rest);
     case "attention":
       return attentionCommand();
+    case "account":
+    case "accounts": {
+      const { accountCommand } = await import("./accounts.ts");
+      return accountCommand(command === "accounts" ? ["list"] : rest);
+    }
     case "docs":
     case "doc": {
       const { docsCommand } = await import("./docs.ts");

@@ -27,7 +27,7 @@ import { absolutePath } from "../config.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { type Command, EFFORT_LABEL, matchCommands, parseCommand, parseEffortCommand, parseViewCommand } from "./commands.ts";
 import { renderHelp } from "./help.ts";
-import { CONFIG_ROWS, CUSTOM_ROW, MODEL_OPTIONS, MODEL_ROW, renderConfig } from "./config.ts";
+import { ACCOUNT_ROW, CONFIG_ROWS, CUSTOM_ROW, configRowLine, MODEL_OPTIONS, MODEL_ROW, renderConfig } from "./config.ts";
 import { ACCENTS, DEFAULT_ACCENT, isHexColor, setAccent } from "./theme.ts";
 import { type ProcessView, renderProcesses } from "./processes.ts";
 import { bytes, clockOrDay } from "./format.ts";
@@ -707,6 +707,13 @@ export function App({
   const [configIndex, setConfigIndex] = useState(0);
   const [customHex, setCustomHex] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
+  const [accountList, setAccountList] = useState<{ names: string[]; active: string } | null>(null);
+  const loadAccounts = useCallback(() => {
+    api.accounts().then(
+      (list) => setAccountList({ names: list.map((account) => account.name), active: list.find((account) => account.active)?.name ?? "principal" }),
+      (error: Error) => setConfigError(`não carreguei as contas: ${error.message}`),
+    );
+  }, [api]);
   // A cor desenhada: na tela de config, a que está sob o cursor (prévia); fora dela, a salva.
   const hovered =
     isConfig && configIndex < ACCENTS.length
@@ -732,6 +739,7 @@ export function App({
     setConfigError(null);
     const at = ACCENTS.findIndex((accent) => accent.hex.toUpperCase() === savedAccent.toUpperCase());
     setConfigIndex(at >= 0 ? at : CUSTOM_ROW);
+    loadAccounts();
   }, [isConfig]);
   const saveConfig = (patch: { accent?: string; defaultModel?: string }) =>
     api.saveSettings(patch).then(
@@ -760,6 +768,19 @@ export function App({
     if (key.escape || key.tab) return setFocus("sidebar");
     if (key.upArrow || input === "k") return setConfigIndex((value) => Math.max(value - 1, 0));
     if (key.downArrow || input === "j") return setConfigIndex((value) => Math.min(value + 1, CONFIG_ROWS - 1));
+    if (configIndex === ACCOUNT_ROW && (key.leftArrow || key.rightArrow)) {
+      if (!accountList || accountList.names.length < 2) return;
+      const at = Math.max(accountList.names.indexOf(accountList.active), 0);
+      const next = accountList.names[(at + (key.rightArrow ? 1 : -1) + accountList.names.length) % accountList.names.length]!;
+      return void api.useAccount(next).then(
+        (account) => {
+          setConfigError(null);
+          setAccountList((current) => (current ? { ...current, active: account.name } : current));
+          say(`conta do Claude: ${account.name}`);
+        },
+        (error: Error) => setConfigError(error.message),
+      );
+    }
     if (configIndex === MODEL_ROW && (key.leftArrow || key.rightArrow)) {
       const at = Math.max(MODEL_OPTIONS.findIndex((option) => option.value === defaultModel), 0);
       const next = MODEL_OPTIONS[(at + (key.rightArrow ? 1 : -1) + MODEL_OPTIONS.length) % MODEL_OPTIONS.length]!;
@@ -2026,7 +2047,7 @@ export function App({
     );
   } else if (isPage) {
     const content = isConfig
-      ? renderConfig({ index: configIndex, saved: savedAccent, typing: customHex, model: defaultModel, focused: focus === "main", error: configError })
+      ? renderConfig({ index: configIndex, saved: savedAccent, typing: customHex, model: defaultModel, accounts: accountList, focused: focus === "main", error: configError })
       : isReviews
       ? reviewOpen !== null
         ? reviewData
@@ -2040,7 +2061,18 @@ export function App({
         : h(Text, { color: dashboardError ? theme.red : theme.muted }, dashboardError ? `não carreguei o painel: ${dashboardError}` : "carregando o painel…");
     body = h(
       Box,
-      { ref: viewportRef, flexDirection: "column", flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "hidden", contentOffsetY: Math.min(pageTop, maxScroll) },
+      {
+        ref: viewportRef,
+        flexDirection: "column",
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 0,
+        overflow: "hidden",
+        // Na config, ↑↓ escolhem a opção: a tela rola o bastante para a escolhida aparecer.
+        contentOffsetY: isConfig
+          ? Math.min(Math.max(configRowLine(configIndex, Boolean(configError)) + 2 - viewport.height, 0), maxScroll)
+          : Math.min(pageTop, maxScroll),
+      },
       h(Box, { ref: contentRef, flexDirection: "column", flexShrink: 0 }, content),
     );
   } else if (mode === "attention" && attentionItem) {
@@ -2209,7 +2241,7 @@ export function App({
   } else if (mode === "help") hints = "↑↓ ou roda do mouse rolam · esc volta";
   else if (focus === "notes") hints = `ctrl+t tarefa · ctrl+p ${notesPinned ? "solta" : "fixa ao lado"} · ctrl+n conversa · esc ${notesPinned ? "volta" : "fecha"}`;
   else if (focus === "sidebar") hints = "↑↓ enter abre · e edita · n agente · g grupo · ? ajuda";
-  else if (isConfig) hints = customHex !== null ? "digite #RRGGBB · enter aplica · esc desiste" : "↑↓ prévia da cor · enter salva · ←→ modelo · esc lateral";
+  else if (isConfig) hints = customHex !== null ? "digite #RRGGBB · enter aplica · esc desiste" : "↑↓ prévia da cor · enter salva · ←→ modelo e conta · esc lateral";
   else if (isIntegrations) hints = "r verifica de novo · j/k rolam · esc lateral";
   else if (isReviews) hints = reviewOpen !== null ? "↑↓ ou j/k rolam · esc volta à lista" : "↑↓ escolhe · enter abre · esc lateral";
   else if (isDashboard) hints = "j/k rolam · esc lateral";
@@ -2234,8 +2266,10 @@ export function App({
     ];
   };
   const plan = usage ? [...planWindow("plano", "plano renovado", usage.fiveHour), ...planWindow("semana", "semana renovada", usage.sevenDay)] : [];
+  // Com mais de uma conta do Claude, qual está em uso: o plano mostrado é o dela.
+  const account = state && state.account.count > 1 ? [` · conta ${state.account.name}`] : [];
   const status = connected
-    ? h(Text, { color: theme.muted }, h(Text, { color: theme.green }, "●"), " motor", ...plan)
+    ? h(Text, { color: theme.muted }, h(Text, { color: theme.green }, "●"), " motor", ...account, ...plan)
     : h(Text, { color: theme.red }, "motor desligado: rode neoterm daemon ou neoterm service on");
 
   return h(

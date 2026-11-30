@@ -1,4 +1,4 @@
-import { and, count, eq, gte, inArray, ne } from "drizzle-orm";
+import { and, count, eq, gt, gte, inArray, ne } from "drizzle-orm";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { errorMessage } from "../db/client.ts";
@@ -142,6 +142,22 @@ export class PlanLimitResumes {
     });
     bus.changed("messages", spec.scope);
     bus.changed("routines");
+  }
+
+  /**
+   * A conta do Claude mudou (src/accounts.ts): as retomadas que esperavam a renovação do plano da
+   * conta anterior ficam para agora. A varredura seguinte do agendador as roda, na conta nova.
+   */
+  async retryNow(): Promise<number> {
+    const { db, bus, now } = this.#core;
+    const at = now();
+    const moved = await db
+      .update(followups)
+      .set({ dueAt: at })
+      .where(and(eq(followups.kind, "plan_limit"), eq(followups.status, "scheduled"), gt(followups.dueAt, at)))
+      .returning({ id: followups.id });
+    if (moved.length > 0) bus.changed("routines");
+    return moved.length;
   }
 
   /** A pessoa retomou a conversa e o turno terminou bem: a retomada que esperava não precisa mais rodar. */

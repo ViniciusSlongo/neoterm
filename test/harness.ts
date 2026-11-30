@@ -17,10 +17,15 @@ export const SCRIPT_FILE = join(ROOT, "script.json");
 // Rodando dentro de um processo de agente (um agente rodando os testes), o ambiente traz a marca dele
 // e a trava de push do motor de verdade: fora com elas, para o teste só ver o neoterm dele.
 delete process.env.NEOTERM_AGENT;
+// A conta do Claude de quem roda os testes não entra: a principal dos testes é uma pasta temporária.
+delete process.env.CLAUDE_CONFIG_DIR;
 for (const key of Object.keys(process.env)) if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(key)) delete process.env[key];
 
 process.env.NEOTERM_HOME = HOME;
 process.env.NEOTERM_DATABASE = join(HOME, "neoterm.db");
+/** A pasta do Claude Code da conta principal nos testes (as sessões que as outras contas compartilham). */
+export const CLAUDE_HOME = join(ROOT, "claude");
+process.env.NEOTERM_CLAUDE_HOME = CLAUDE_HOME;
 process.env.NEOTERM_CLAUDE_BIN = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
 process.env.FAKE_CLAUDE_STATE = FAKE_STATE;
 process.env.FAKE_CLAUDE_SCRIPT = SCRIPT_FILE;
@@ -31,7 +36,12 @@ writeFileSync(join(HOME, "config.json"), JSON.stringify({ defaultModel: "claude-
 // caminhos de verdade (~/.neoterm, o banco real, o `claude` real) e o teste mexeria nos dados de
 // quem roda. Melhor não rodar nada.
 const config = await import("../src/config.ts");
-if (config.NEOTERM_HOME !== HOME || config.DATABASE_FILE !== process.env.NEOTERM_DATABASE || config.CLAUDE_BIN !== process.env.NEOTERM_CLAUDE_BIN) {
+if (
+  config.NEOTERM_HOME !== HOME ||
+  config.DATABASE_FILE !== process.env.NEOTERM_DATABASE ||
+  config.CLAUDE_BIN !== process.env.NEOTERM_CLAUDE_BIN ||
+  config.CLAUDE_HOME !== CLAUDE_HOME
+) {
   throw new Error(
     "src/config.ts foi carregado antes do test/harness.ts e aponta para o ~/.neoterm de verdade. " +
       "Importe o harness antes de qualquer coisa de src/ (ou importe src/ com await import depois dele).",
@@ -99,7 +109,7 @@ export function setScript(script: Record<string, string | string[]>): void {
   writeFileSync(SCRIPT_FILE, JSON.stringify(script));
 }
 
-export type FakeCall = { agent: string; cwd: string; args: string[]; prompt: string; system: string };
+export type FakeCall = { agent: string; cwd: string; configDir: string | null; args: string[]; prompt: string; system: string };
 
 export function fakeCalls(): FakeCall[] {
   try {

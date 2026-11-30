@@ -111,6 +111,29 @@ mensagem diz ao agente o que fazer. O seu push manual passa.
   rodar, o motor avisa em **precisa de você** ao ligar.
 - É contra engano, não contra quem quer burlar: `git push --no-verify` passa por cima.
 
+## Contas do Claude
+
+Os agentes rodam com o login do Claude Code. Quando o plano de uma conta acaba, dá para trocar para
+outra, e tudo continua: cada agente segue a mesma conversa, com a mesma memória, as mesmas skills e o
+mesmo histórico. Trocar muda só a conta que paga os turnos.
+
+| O quê | Como |
+| --- | --- |
+| Entrar com mais uma conta | `neoterm account add conta2`, num terminal: o login abre no navegador |
+| Trocar | `neoterm account use conta2`, ou `←→` na linha **Conta do Claude** da config (`c`) |
+| Voltar para a de sempre | `neoterm account use principal` |
+| Ver o uso de cada conta | `neoterm account list` |
+| Sair de uma conta | `neoterm account remove conta2` |
+
+- A troca vale para todo turno que começa depois: conversas, grupos, rotinas, retornos, consultas
+  entre agentes e o revisor. O turno que já roda termina na conta em que começou.
+- O que tinha parado no limite do plano roda de novo logo depois da troca, na conta nova.
+- Com mais de uma conta, o rodapé mostra a conta em uso e o plano dela.
+- O primeiro turno de cada agente depois da troca gasta mais: o cache do Claude é por conta.
+- Cada conta extra é uma pasta do Claude Code em `~/.neoterm/accounts/<nome>/`, com o login dela no
+  Keychain. As conversas ficam numa pasta só, a da conta principal (`~/.claude/projects`). O neoterm
+  não guarda senha nem token.
+
 ## Subagentes
 
 Quando o agente divide o trabalho em subagentes (a ferramenta Agent do Claude Code), cada um aparece

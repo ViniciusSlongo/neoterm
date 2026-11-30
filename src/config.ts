@@ -18,6 +18,13 @@ export const DATABASE_FILE = process.env.NEOTERM_DATABASE ?? join(NEOTERM_HOME, 
 export const DAEMON_PORT = Number(process.env.NEOTERM_PORT ?? 4777);
 export const DAEMON_URL = `http://127.0.0.1:${DAEMON_PORT}`;
 export const CLAUDE_BIN = process.env.NEOTERM_CLAUDE_BIN ?? "claude";
+/**
+ * A pasta do Claude Code da conta principal, onde ficam as sessões das conversas (projects/). As
+ * outras contas (src/accounts.ts) apontam para as sessões daqui. Os testes trocam por uma temporária.
+ */
+export const CLAUDE_HOME = process.env.NEOTERM_CLAUDE_HOME ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+/** As contas do Claude além da principal: uma pasta de configuração do Claude Code para cada uma. */
+export const ACCOUNTS_DIR = join(NEOTERM_HOME, "accounts");
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
@@ -38,6 +45,8 @@ const Settings = z.object({
   notesPinned: z.boolean().optional(),
   /** O repositório das skills do time (src/skills.ts): os agentes recebem o que está na main dele. */
   skills: z.string().optional(),
+  /** A conta do Claude em uso (src/accounts.ts); sem isto, a principal. */
+  account: z.string().optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 

@@ -28,7 +28,8 @@ export type ChangeKind = "agents" | "groups" | "routines" | "attention" | "messa
 export type NeotermEvent =
   | { type: "turn"; scope: Scope; agent: string; event: TurnEvent }
   | { type: "changed"; what: ChangeKind; scope?: Scope }
-  | { type: "plan_usage"; usage: PlanUsage };
+  /** O uso do plano que chegou num turno, e a conta do Claude em que ele rodou. */
+  | { type: "plan_usage"; usage: PlanUsage; account: string };
 
 export class EventBus {
   readonly #emitter = new EventEmitter();

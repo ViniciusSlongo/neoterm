@@ -38,6 +38,15 @@ neoterm group new crm --folder ~/Projects/crm --members a,b,c [--coordinator a] 
 neoterm group say crm "…"
 ```
 
+## Contas do Claude
+
+```sh
+neoterm account list             # as contas, a em uso, o plano e o uso de cada uma
+neoterm account add conta2       # entra com mais uma conta (o login abre no navegador)
+neoterm account use conta2       # os próximos turnos rodam nela (principal: a de sempre)
+neoterm account remove conta2    # sai do login dela e apaga a pasta dela
+```
+
 ## Outros
 
 ```sh

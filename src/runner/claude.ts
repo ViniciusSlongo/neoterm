@@ -3,6 +3,7 @@ import { isAbsolute, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { CLAUDE_BIN, NEOTERM_HOME } from "../config.ts";
+import { type Account, accountEnv } from "../accounts.ts";
 import { pushGateEnv } from "./push-gate.ts";
 
 /*
@@ -34,6 +35,8 @@ export type ClaudeTurn = {
   agent?: string;
   /** Mensagens novas durante o turno (a conversa com a pessoa): ele as lê no próximo passo. */
   input?: TurnInput;
+  /** A conta do Claude que paga o turno (src/accounts.ts); sem isto, a principal. */
+  account?: Account;
   /** O servidor MCP do neoterm e a chave desta execução. */
   mcp?: { url: string; token: string };
   signal?: AbortSignal;
@@ -59,6 +62,13 @@ export function agentMarker(slug: string): string {
  */
 function agentEnv(agent: string, mcp: ClaudeTurn["mcp"]): NodeJS.ProcessEnv {
   return { ...process.env, [AGENT_ENV]: agentMarker(agent), ...pushGateEnv(process.env, mcp ? new URL(mcp.url).origin : "") };
+}
+
+/** O ambiente do processo: o do motor, com a marca do agente e a pasta da conta, quando há. */
+function turnEnv(turn: ClaudeTurn): NodeJS.ProcessEnv | undefined {
+  const extra = turn.account ? accountEnv(turn.account) : {};
+  if (!turn.agent && Object.keys(extra).length === 0) return undefined;
+  return { ...(turn.agent ? agentEnv(turn.agent, turn.mcp) : process.env), ...extra };
 }
 
 /** O nome com que as ferramentas do neoterm aparecem para o agente: mcp__neoterm__<nome>. */
@@ -344,7 +354,7 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
 export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> {
   const child = spawn(CLAUDE_BIN, claudeArgs(turn), {
     cwd: turn.cwd,
-    ...(turn.agent ? { env: agentEnv(turn.agent, turn.mcp) } : {}),
+    ...(turnEnv(turn) ? { env: turnEnv(turn) } : {}),
     stdio: ["pipe", "pipe", "pipe"],
     ...(turn.signal ? { signal: turn.signal } : {}),
   });

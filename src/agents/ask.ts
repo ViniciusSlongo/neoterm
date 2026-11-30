@@ -28,6 +28,7 @@ import {
   requeueConsult,
   staleQueued,
   stopAwaiting,
+  releaseDeferred,
 } from "./consults.ts";
 import type { Delivery } from "./deliver.ts";
 import { AgentNotFound, AgentProblem, listAgents, loadAgent } from "./identity.ts";
@@ -192,6 +193,16 @@ export class Consults {
    * A varredura de 30 s, ao ligar e quando um agente volta da pausa: o que passou do prazo na fila
    * volta para quem perguntou, e a fila de cada consultado anda.
    */
+  /**
+   * A conta do Claude mudou (src/accounts.ts): as perguntas adiadas pelo limite do plano da conta
+   * anterior voltam a valer já, e a fila anda.
+   */
+  async retryNow(): Promise<void> {
+    const { db, now } = this.#core;
+    await releaseDeferred(db, now());
+    await this.sweep();
+  }
+
   async sweep(): Promise<void> {
     const { db, now } = this.#core;
     const at = now();

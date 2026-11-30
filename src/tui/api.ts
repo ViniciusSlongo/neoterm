@@ -1,6 +1,7 @@
 import type { Dashboard } from "../dashboard.ts";
 import type { Integrations } from "../integrations.ts";
 import type { ReviewDetail, ReviewSummary } from "../review/log.ts";
+import type { AccountView } from "../app.ts";
 import type { AgentProcess } from "../processes.ts";
 import type { AgentFields, GroupFields } from "./forms.ts";
 import { readEvents } from "../cli/client.ts";
@@ -70,6 +71,9 @@ export interface NeotermApi {
   updateAgent(slug: string, patch: { title?: string; role?: string; model?: string | null; effort?: string | null; folders?: string[] }): Promise<void>;
   /** As integrações (MCP), como o Claude Code as vê. */
   integrations(refresh?: boolean): Promise<Integrations>;
+  /** As contas do Claude; e a troca da conta em uso. */
+  accounts(): Promise<AccountView[]>;
+  useAccount(name: string): Promise<AccountView>;
   /** As revisões, da mais recente; e o detalhe de uma. */
   reviews(): Promise<ReviewSummary[]>;
   review(number: number): Promise<ReviewDetail>;
@@ -151,6 +155,8 @@ export function httpApi(base: string = DAEMON_URL): NeotermApi {
     processes: (slug) => call<{ processes: AgentProcess[]; totalBytes: number }>(`/agents/${slug}/processes`),
     stopProcesses: async (slug, target) => (await call<{ stopped: number[] }>(`/agents/${slug}/processes/stop`, { body: target })).stopped,
     integrations: (refresh) => call<Integrations>(`/integrations${refresh ? "?refresh=1" : ""}`),
+    accounts: async () => (await call<{ accounts: AccountView[] }>("/accounts")).accounts,
+    useAccount: async (name) => (await call<{ account: AccountView }>("/accounts/use", { body: { name } })).account,
     reviews: async () => (await call<{ reviews: ReviewSummary[] }>("/reviews")).reviews,
     review: (number) => call<ReviewDetail>(`/reviews/${number}`),
     groupDefinition: (slug) => call<GroupFields>(`/groups/${slug}/definition`),

@@ -8,6 +8,7 @@ import { type MessagePart, messages, type RunTrigger, runs, type SubagentTask } 
 import type { EventBus, Scope, TurnEvent } from "../events.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import type { AgentRow } from "../store/conversations.ts";
+import { activeAccount, principal } from "../accounts.ts";
 import { ClaudeError, type ClaudeEvent, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
 
 export type { TurnEvent } from "../events.ts";
@@ -186,6 +187,8 @@ export class TurnEngine {
 
     const settings = await readSettings();
     const skills = await teamSkills(settings.skills);
+    // A conta em uso agora: o turno inteiro roda nela, mesmo que a pessoa troque no meio.
+    const account = await activeAccount(settings);
     const mcpUrl = this.#mcpUrl();
     const token =
       this.#hub && mcpUrl
@@ -228,6 +231,7 @@ export class TurnEngine {
         ...(skills ? { pluginDirs: [skills.pluginDir] } : {}),
         ...(token && mcpUrl ? { mcp: { url: mcpUrl, token } } : {}),
         input,
+        account,
       };
       const fresh = () => crypto.randomUUID();
       if (spec.session.id) {
@@ -313,7 +317,7 @@ export class TurnEngine {
             recorder.onTask(event);
             break;
           case "plan_usage":
-            this.#bus.emit({ type: "plan_usage", usage: event.usage });
+            this.#bus.emit({ type: "plan_usage", usage: event.usage, account: (turn.account ?? principal).name });
             break;
           case "compacted":
             recorder.compacted();
