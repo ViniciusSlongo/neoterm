@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { argOf, FAKE_STATE, fakeCalls, makeAgent, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 import { answer, call, EXPECTATION, projectRepo, skillsRepo, verdict } from "./review-helpers.ts";
 
@@ -10,6 +11,7 @@ const { reviewRounds, reviews } = await import("../src/db/schema.ts");
 const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 const { REVIEW_TURN_LIMIT_MS } = await import("../src/review/reviews.ts");
 const { agentProcesses } = await import("../src/processes.ts");
+const { agentMarker } = await import("../src/runner/claude.ts");
 const { and, eq } = await import("drizzle-orm");
 
 /*
@@ -24,7 +26,7 @@ before(async () => {
   t = await startNeoterm();
   settings = await readSettings();
   await writeSettings({ ...settings, skills: skillsRepo() });
-  for (const slug of ["rui", "sol", "tom", "val", "uma", "xavi", "yara"]) await makeAgent(slug, {});
+  for (const slug of ["rui", "sol", "tom", "val", "uma", "xavi", "yara", "zeca", "lua"]) await makeAgent(slug, {});
 });
 after(async () => {
   await writeSettings(settings);
@@ -223,5 +225,135 @@ describe("a correção do veredito sobrevive a uma queda", () => {
     const failed = await roundOf(answered.review.number, 1);
     assert.equal(failed.status, "failed");
     assert.match(failed.error ?? "", /^o revisor não entregou um veredito válido: "aprovado" com 1 achado que bloqueia/);
+  });
+});
+
+describe("o que o revisor deixa rodando", () => {
+  /** Os processos que o teste lançou ou viu o revisor lançar: nenhum fica rodando depois do arquivo. */
+  const spawned: number[] = [];
+  after(() => {
+    for (const pid of spawned) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // já saiu
+      }
+    }
+  });
+  /** Um processo solto que dormiria 60 s, com a marca dada (NEOTERM_AGENT). */
+  const marked = (marker: string): number => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { env: { ...process.env, NEOTERM_AGENT: marker }, detached: true, stdio: "ignore" });
+    child.unref();
+    spawned.push(child.pid!);
+    return child.pid!;
+  };
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = (pid: number) => waitFor(() => !alive(pid), 5000).then(() => true, () => false);
+  /** O último processo que o revisor falso deixou com !servico. */
+  const reviewerService = () => {
+    const lines = readFileSync(join(FAKE_STATE, "services.jsonl"), "utf8").trim().split("\n");
+    const entry = lines.map((line) => JSON.parse(line) as { agent: string; pid: number }).filter((item) => item.agent === "revisor").at(-1)!;
+    spawned.push(entry.pid);
+    return entry.pid;
+  };
+  /** O log do motor, com a hora de cada linha. */
+  const watchLog = () => {
+    const lines: { at: number; text: string }[] = [];
+    const logged = mock.method(console, "log", (...args: unknown[]) => void lines.push({ at: Date.now(), text: String(args[0]) }));
+    return { lines, restore: () => logged.mock.restore() };
+  };
+  const LIMIT_RESET = new Date(Math.floor((Date.now() + 60 * 60_000) / 60_000) * 60_000);
+  const LIMIT = `You've hit your 5-hour limit · resets ${new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "numeric", minute: "2-digit", hour12: true })
+    .format(LIMIT_RESET)
+    .replace(/[\s\u202f]?([AP]M)/i, (_, half: string) => half.toLowerCase())} (America/Sao_Paulo)`;
+
+  it("a rodada que termina: o que o revisor deixou é encerrado antes de o autor ser acordado; o de outra revisão e o de um agente ficam; uma linha no log", async () => {
+    const otherReview = marked(agentMarker("revisor-9999"));
+    const agentService = marked(agentMarker("zeca"));
+    const project = projectRepo("projeto-orfaos");
+    const expectation = await register("zeca", project.folder, "o revisor deixa um processo");
+    const commit = project.commit("muda");
+    const log = watchLog();
+    try {
+      setScript({
+        zeca: [call("request_review", { expectation, commit, base: project.base, request: "x", tested: "y" }), "zeca leu"],
+        revisor: `!servico 60000\n${answer(verdict(commit, 1))}`,
+      });
+      await t.neoterm.chat("zeca", "pede a revisão");
+      const review = (await reviewOf(expectation)).number;
+      // A marca de entregue vem um instante antes do turno que acorda o autor: espera a resposta dele.
+      await waitFor(async () => (await messagesOf("zeca")).at(-1)?.text === "zeca leu", 15_000);
+      await idle(t);
+      const left = reviewerService();
+      assert.equal(await gone(left), true, "o processo que o revisor deixou foi encerrado");
+      const lines = log.lines.filter((line) => line.text.startsWith(`revisão ${review}:`));
+      assert.deepEqual(lines.map((line) => line.text), [`revisão ${review}: o revisor deixou 1 processo rodando; encerrei (pid ${left})`]);
+      // Antes de o autor ser acordado pelo veredito.
+      const wake = fakeCalls().filter((entry) => entry.agent === "zeca").at(-1)!;
+      assert.match(wake.prompt, /^\[Veredito da revisão/);
+      assert.ok(lines[0]!.at <= wake.at, "encerrado antes de o autor ser acordado");
+    } finally {
+      log.restore();
+    }
+    assert.ok(alive(otherReview), "o de outra revisão ficou");
+    assert.ok(alive(agentService), "o de um agente ficou");
+  });
+
+  it("a rodada que para no limite do plano: o que o revisor deixou é encerrado antes de ela voltar para a fila", async () => {
+    // Num motor à parte: o limite pausa as revisões do motor até a renovação.
+    const limited = await startNeoterm();
+    const log = watchLog();
+    try {
+      const project = projectRepo("projeto-orfaos-limite");
+      const expectation = await register("lua", project.folder, "limite com processo");
+      const commit = project.commit("muda");
+      setScript({ lua: call("request_review", { expectation, commit, base: project.base, request: "x", tested: "y" }), revisor: `!servico 60000\n!erro ${LIMIT}` });
+      await limited.neoterm.chat("lua", "pede a revisão");
+      const review = (await reviewOf(expectation)).number;
+      await waitFor(async () => {
+        const round = await roundOf(review, 1);
+        return round.status === "queued" && round.notBefore !== null;
+      }, 15_000);
+      const left = reviewerService();
+      assert.equal(await gone(left), true, "encerrado");
+      assert.deepEqual(
+        log.lines.filter((line) => line.text.startsWith(`revisão ${review}:`)).map((line) => line.text),
+        [`revisão ${review}: o revisor deixou 1 processo rodando; encerrei (pid ${left})`],
+      );
+      // Sai, para nenhum motor deste arquivo retomá-la.
+      await t.db.delete(reviews).where(eq(reviews.number, review));
+    } finally {
+      log.restore();
+      await limited.close();
+    }
+  });
+
+  it("ao ligar: o que sobrou com marca de revisor é encerrado; o de um agente e o de outra instância do neoterm ficam", async () => {
+    const leftover = marked(agentMarker("revisor-4242"));
+    const agentService = marked(agentMarker("zeca"));
+    const otherInstance = marked("revisor-4242@ffffffff");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const log = watchLog();
+    const restarted = await startNeoterm();
+    try {
+      await restarted.neoterm.reviews.recover();
+    } finally {
+      log.restore();
+      await restarted.close();
+    }
+    assert.equal(await gone(leftover), true, "o que sobrou do revisor foi encerrado");
+    assert.deepEqual(
+      log.lines.filter((line) => line.text.startsWith("revisão 4242:")).map((line) => line.text),
+      [`revisão 4242: o revisor deixou 1 processo rodando; encerrei (pid ${leftover})`],
+    );
+    assert.ok(alive(agentService), "o de um agente ficou");
+    assert.ok(alive(otherInstance), "o de outra instância ficou");
   });
 });

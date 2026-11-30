@@ -101,10 +101,12 @@ describe("o relógio", () => {
 
     // Parado no meio da passada: o pedido feito antes da parada não roda outra.
     sweeps = 0;
+    // Pede outra passada só na primeira: se o motor parado ainda varresse, o teste falharia (2 em vez
+    // de 1) em vez de varrer sem fim.
     const stopping = {
       async sweep() {
         sweeps += 1;
-        void scheduler.tick();
+        if (sweeps === 1) void scheduler.tick();
         scheduler.stop();
       },
     };

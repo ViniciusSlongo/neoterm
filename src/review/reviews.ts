@@ -13,6 +13,7 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
+import { markedPidsByAgent, stopProcesses } from "../processes.ts";
 import { type Account, activeAccount, type LimitReached, switchedSince } from "../accounts.ts";
 import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
@@ -48,6 +49,11 @@ import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
  *
  * O COMMIT APROVADO FICA REGISTRADO na rodada que o aprovou (approvalOf): é o que a trava de push dos
  * agentes confere (src/runner/push-gate.ts).
+ *
+ * O QUE O REVISOR DEIXA RODANDO É ENCERRADO (stopReviewerLeftovers). Os processos da sessão dele levam
+ * a marca revisor-<n> (src/processes.ts); quando a rodada termina, ou volta para a fila no limite do
+ * plano, o que ainda tem a marca é órfão: um teste preso num laço, um servidor. Ao ligar, também o que
+ * sobrou do motor anterior. A pessoa não vê esses processos na interface, que mostra os dos agentes.
  *
  * CADA TURNO DO REVISOR TEM TETO (REVIEW_TURN_LIMIT_MS). Parado, sem nada no fluxo, o runClaude já o
  * encerra em 20 min; o teto pega o revisor que não para de trabalhar, que seguraria a vaga e gastaria
@@ -242,6 +248,8 @@ export class Reviews {
    */
   async recover(): Promise<void> {
     const { db, now } = this.#core;
+    // Nenhuma rodada roda ainda: o que tem marca de revisor sobrou do motor anterior.
+    await stopReviewerLeftovers();
     await db.batch([
       db
         .update(reviewRounds)
@@ -392,6 +400,8 @@ export class Reviews {
     }
     // O limite foi da conta em que a rodada rodou. Se a pessoa trocou de conta no meio, a conta em uso
     // está livre dele: a rodada volta para a fila sem esperar, e as outras não param.
+    // Antes de voltar para a fila: dali ela pode começar de novo, com a mesma marca.
+    await stopReviewerLeftovers(round.reviewNumber);
     await this.#onLimit(account.name, stop.until);
     const switched = await switchedSince(account.name);
     if (!switched) this.#pausedUntil = Math.max(this.#pausedUntil, stop.until.getTime());
@@ -429,7 +439,7 @@ export class Reviews {
         pluginDirs: [options.pluginDir],
         sessionId: session.sessionId,
         resume: session.sessionStarted,
-        agent: `revisor-${session.number}`,
+        agent: reviewerSlug(session.number),
         account: options.account,
         input,
         signal: abort.signal,
@@ -509,6 +519,9 @@ export class Reviews {
     ]);
     const done = (updated as ReviewRound[])[0];
     if (done) bus.changed("reviews");
+    // Antes de o autor saber do veredito: a próxima rodada desta revisão (a mesma marca) só começa
+    // depois que ele pede.
+    await stopReviewerLeftovers(round.reviewNumber);
     // A entrega acorda o autor, e o turno dele pode ser longo: a vaga da revisão não espera por ele.
     if (done) void this.#deliverRound(done);
   }
@@ -781,4 +794,32 @@ export async function describeReview(db: Database, expectationNumber: number): P
     ...lines,
     approved ? `Commit aprovado: ${approved.commit} (rodada ${approved.round}).` : "Nenhum commit aprovado ainda.",
   ];
+}
+
+/** O nome do revisor de uma revisão: a marca (NEOTERM_AGENT) dos processos da sessão dele. */
+export function reviewerSlug(reviewNumber: number): string {
+  return `revisor-${reviewNumber}`;
+}
+
+const REVIEWER = /^revisor-(\d+)$/;
+
+/**
+ * Encerra o que sessões do revisor deixaram rodando: os processos desta instância com a marca de um
+ * revisor. Com `reviewNumber`, só os daquela revisão; sem ele, os de todas (ao ligar). Os dos agentes
+ * e os de outra instância ficam. Uma linha no log do motor por revisão. Nunca lança: a conferência não
+ * segura a rodada nem o início do motor.
+ */
+export async function stopReviewerLeftovers(reviewNumber?: number): Promise<void> {
+  try {
+    for (const [slug, pids] of await markedPidsByAgent()) {
+      const number = REVIEWER.exec(slug)?.[1];
+      if (number === undefined || (reviewNumber !== undefined && Number(number) !== reviewNumber)) continue;
+      const stopped = await stopProcesses(slug, pids);
+      if (stopped.length === 0) continue;
+      const many = stopped.length > 1;
+      console.log(`revisão ${number}: o revisor deixou ${stopped.length} ${many ? "processos" : "processo"} rodando; encerrei (${many ? "pids" : "pid"} ${stopped.join(", ")})`);
+    }
+  } catch (error) {
+    console.error(`revisões: não consegui conferir o que o revisor deixou rodando: ${errorMessage(error)}`);
+  }
 }

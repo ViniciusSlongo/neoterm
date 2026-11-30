@@ -117,6 +117,19 @@ export async function processesByAgent(): Promise<Map<string, AgentProcess[]>> {
   return result;
 }
 
+/**
+ * Os pids de cada agente desta instância, sem o próprio motor: mais leve que processesByAgent (sem
+ * memória, portas nem a árvore dos processos).
+ */
+export async function markedPidsByAgent(): Promise<Map<string, number[]>> {
+  const result = new Map<string, number[]>();
+  for (const [pid, agent] of await markedPids()) {
+    if (pid === process.pid) continue;
+    result.set(agent, [...(result.get(agent) ?? []), pid]);
+  }
+  return result;
+}
+
 export async function agentProcesses(slug: string): Promise<AgentProcess[]> {
   return (await processesByAgent()).get(slug) ?? [];
 }

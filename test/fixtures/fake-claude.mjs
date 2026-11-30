@@ -27,7 +27,8 @@
 //   !plano <uso> <minutos>         o uso da janela de 5 horas (0 a 1) e daqui a quantos minutos ela renova (negativo: já renovou)
 //   !compactar                     a sessão é compactada no meio (compact_boundary)
 //   !contexto <tokens>             o contexto informado no fim (sem isto, cresce 2 mil por mensagem)
-//   !servico <ms>                  deixa um processo rodando em segundo plano (órfão) por <ms>
+//   !servico <ms>                  deixa um processo rodando em segundo plano (órfão) por <ms>, com o
+//                                  ambiente do turno; o pid vai na resposta e em services.jsonl
 //   !sh <comando>                  roda o comando no shell, na pasta e com o ambiente do processo
 //                                  (como a ferramenta Bash), e responde "[sh <código>] <saída>"
 // O resto do texto é a resposta. Sem nada, responde "eco: <última linha do prompt>".
@@ -349,6 +350,7 @@ for (const line of source.split("\n")) {
   } else if (name === "servico") {
     const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${Number(rest) || 60000})`], { detached: true, stdio: "ignore" });
     child.unref();
+    appendFileSync(join(state, "services.jsonl"), `${JSON.stringify({ agent, pid: child.pid })}\n`);
     reply.push(`servico ${child.pid}`);
   } else if (name === "sh") {
     const result = spawnSync("/bin/sh", ["-c", rest], { encoding: "utf8" });

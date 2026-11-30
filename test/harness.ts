@@ -109,7 +109,7 @@ export function setScript(script: Record<string, string | string[]>): void {
   writeFileSync(SCRIPT_FILE, JSON.stringify(script));
 }
 
-export type FakeCall = { agent: string; cwd: string; configDir: string | null; args: string[]; prompt: string; system: string };
+export type FakeCall = { agent: string; cwd: string; configDir: string | null; args: string[]; prompt: string; system: string; at: number };
 
 export function fakeCalls(): FakeCall[] {
   try {

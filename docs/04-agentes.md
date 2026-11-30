@@ -80,7 +80,9 @@ Depois de implementar e testar, o agente pede a revisão do commit com `request_
 trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, e o veredito chega na
 conversa do agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
 duas revisões rodam ao mesmo tempo. Um turno do revisor tem no máximo 2 h: passou disso, ele é
-encerrado e a rodada falha (a falha chega ao agente, que pode pedir de novo).
+encerrado e a rodada falha (a falha chega ao agente, que pode pedir de novo). O que o revisor deixar
+rodando (um teste, um servidor) é encerrado quando a rodada termina, e fica registrado no log do
+motor.
 
 Na terceira rodada seguida sem aprovação (com mudanças ou com falha), a decisão é sua: a revisão
 aparece em **precisa de você**, e o agente é avisado para não pedir outra rodada antes de você
