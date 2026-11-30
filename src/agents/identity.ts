@@ -15,6 +15,13 @@ export const AGENT_FILE = "AGENT.md";
 export const MEMORY_FILE = "MEMORY.md";
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
+/**
+ * O nome do revisor de uma revisão (revisor-<n>, src/review/reviews.ts): a marca dos processos da
+ * sessão dele, que o neoterm encerra quando a rodada termina. Nenhum agente pode ter esse nome, senão
+ * os processos do agente seriam encerrados junto. Com zero à esquerda também: revisor-03 é a revisão 3.
+ */
+export const REVIEWER_NAME = /^revisor-(\d+)$/;
+
 // Uma pasta é só o caminho. Aceita também `{ path: … }`, o formato de antes.
 const Folder = z.union([z.string().min(1), z.object({ path: z.string().min(1) }).transform((folder) => folder.path)]);
 
@@ -62,8 +69,14 @@ export class AgentNotFound extends AgentProblem {
   }
 }
 
+/** Um nome no formato de pasta: letras minúsculas, números e '-', até 40 caracteres (agentes e grupos). */
 export function isValidSlug(slug: string): boolean {
   return SLUG.test(slug);
+}
+
+/** O nome de um agente: no formato de pasta, e não o de um revisor (REVIEWER_NAME). */
+export function isAgentSlug(slug: string): boolean {
+  return isValidSlug(slug) && !REVIEWER_NAME.test(slug);
 }
 
 export function agentDir(slug: string): string {
@@ -112,7 +125,7 @@ export function parseAgentFile(slug: string, source: string): AgentDefinition {
 }
 
 export async function loadAgent(slug: string): Promise<AgentDefinition> {
-  if (!isValidSlug(slug)) throw new AgentNotFound(slug);
+  if (!isAgentSlug(slug)) throw new AgentNotFound(slug);
   let source: string;
   try {
     source = await readFile(join(agentDir(slug), AGENT_FILE), "utf8");
@@ -152,7 +165,7 @@ export async function listAgents(): Promise<{
   const agents: AgentDefinition[] = [];
   const problems: AgentProblem[] = [];
   for (const slug of entries.sort()) {
-    if (!isValidSlug(slug)) continue;
+    if (!isAgentSlug(slug)) continue;
     if (!(await isDirectory(agentDir(slug)))) continue;
     try {
       agents.push(await loadAgent(slug));
@@ -185,6 +198,10 @@ export async function createAgent(input: NewAgent): Promise<AgentDefinition> {
       input.slug,
       "o nome da pasta do agente usa só letras minúsculas, números e '-', até 40 caracteres",
     );
+  }
+  const reviewer = REVIEWER_NAME.exec(input.slug);
+  if (reviewer) {
+    throw new AgentProblem(input.slug, `o nome ${input.slug} é reservado: é a marca dos processos do revisor da revisão ${Number(reviewer[1])}. Escolha outro nome.`);
   }
   const dir = agentDir(input.slug);
   if (await exists(join(dir, AGENT_FILE))) {
@@ -230,7 +247,7 @@ export type AgentPatch = {
 export async function readAgentFields(
   slug: string,
 ): Promise<{ title: string; role: string; model: string | null; effort: Effort | null; folders: string[] }> {
-  if (!isValidSlug(slug)) throw new AgentNotFound(slug);
+  if (!isAgentSlug(slug)) throw new AgentNotFound(slug);
   let source: string;
   try {
     source = await readFile(join(agentDir(slug), AGENT_FILE), "utf8");
@@ -262,7 +279,7 @@ export async function readAgentFields(
  * escreveu à mão no cabeçalho ficam. Vale a partir do próximo turno (o arquivo é lido a cada um).
  */
 export async function updateAgent(slug: string, patch: AgentPatch): Promise<AgentDefinition> {
-  if (!isValidSlug(slug)) throw new AgentNotFound(slug);
+  if (!isAgentSlug(slug)) throw new AgentNotFound(slug);
   const file = join(agentDir(slug), AGENT_FILE);
   let source: string;
   try {

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Delivery } from "../agents/deliver.ts";
+import { REVIEWER_NAME } from "../agents/identity.ts";
 import { raiseAttention, resolveAttentionOf } from "../attention.ts";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
@@ -796,12 +797,13 @@ export async function describeReview(db: Database, expectationNumber: number): P
   ];
 }
 
-/** O nome do revisor de uma revisão: a marca (NEOTERM_AGENT) dos processos da sessão dele. */
+/**
+ * O nome do revisor de uma revisão: a marca (NEOTERM_AGENT) dos processos da sessão dele. Nenhum agente
+ * pode ter esse nome (REVIEWER_NAME, src/agents/identity.ts).
+ */
 export function reviewerSlug(reviewNumber: number): string {
   return `revisor-${reviewNumber}`;
 }
-
-const REVIEWER = /^revisor-(\d+)$/;
 
 /**
  * Encerra o que sessões do revisor deixaram rodando: os processos desta instância com a marca de um
@@ -812,7 +814,7 @@ const REVIEWER = /^revisor-(\d+)$/;
 export async function stopReviewerLeftovers(reviewNumber?: number): Promise<void> {
   try {
     for (const [slug, pids] of await markedPidsByAgent()) {
-      const number = REVIEWER.exec(slug)?.[1];
+      const number = REVIEWER_NAME.exec(slug)?.[1];
       if (number === undefined || (reviewNumber !== undefined && Number(number) !== reviewNumber)) continue;
       const stopped = await stopProcesses(slug, pids);
       if (stopped.length === 0) continue;

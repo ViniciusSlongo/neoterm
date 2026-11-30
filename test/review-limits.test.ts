@@ -306,6 +306,36 @@ describe("o que o revisor deixa rodando", () => {
     assert.ok(alive(agentService), "o de um agente ficou");
   });
 
+  it("a rodada que falha: o que o revisor deixou é encerrado antes de o autor ser acordado com a falha", async () => {
+    const project = projectRepo("projeto-orfaos-falha");
+    const expectation = await register("zeca", project.folder, "o revisor cai com um processo");
+    const commit = project.commit("muda");
+    const log = watchLog();
+    try {
+      setScript({
+        zeca: [call("request_review", { expectation, commit, base: project.base, request: "x", tested: "y" }), "zeca leu a falha"],
+        revisor: "!servico 60000\n!erro o revisor caiu no meio",
+      });
+      await t.neoterm.chat("zeca", "pede a revisão");
+      const review = (await reviewOf(expectation)).number;
+      await waitFor(async () => (await messagesOf("zeca")).at(-1)?.text === "zeca leu a falha", 15_000);
+      await idle(t);
+      const round = await roundOf(review, 1);
+      assert.equal(round.status, "failed");
+      assert.match(round.error ?? "", /o revisor caiu no meio/);
+      const left = reviewerService();
+      assert.equal(await gone(left), true, "o processo que o revisor deixou foi encerrado");
+      const lines = log.lines.filter((line) => line.text.startsWith(`revisão ${review}:`));
+      assert.deepEqual(lines.map((line) => line.text), [`revisão ${review}: o revisor deixou 1 processo rodando; encerrei (pid ${left})`]);
+      // Antes de o autor ser acordado com a falha.
+      const wake = fakeCalls().filter((entry) => entry.agent === "zeca").at(-1)!;
+      assert.ok(wake.prompt.startsWith(`[Veredito da revisão ${review}, rodada 1: falhou]`), wake.prompt.slice(0, 80));
+      assert.ok(lines[0]!.at <= wake.at, "encerrado antes de o autor ser acordado");
+    } finally {
+      log.restore();
+    }
+  });
+
   it("a rodada que para no limite do plano: o que o revisor deixou é encerrado antes de ela voltar para a fila", async () => {
     // Num motor à parte: o limite pausa as revisões do motor até a renovação.
     const limited = await startNeoterm();

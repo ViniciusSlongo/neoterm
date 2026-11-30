@@ -1,7 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isMissingFile, writeFileAtomic } from "../config.ts";
-import { AGENT_FILE, AgentNotFound, agentDir, isValidSlug } from "./identity.ts";
+import { AGENT_FILE, AgentNotFound, agentDir, isAgentSlug } from "./identity.ts";
 
 /*
  * As notas de quem usa sobre um agente: um texto livre em ~/.neoterm/agents/<slug>/notas.txt,
@@ -19,7 +19,7 @@ export function notesPath(slug: string): string {
 
 /** As notas valem para um agente que existe, mesmo com algum problema nas pastas dele. */
 async function ensureAgent(slug: string): Promise<void> {
-  if (!isValidSlug(slug)) throw new AgentNotFound(slug);
+  if (!isAgentSlug(slug)) throw new AgentNotFound(slug);
   try {
     await access(join(agentDir(slug), AGENT_FILE));
   } catch {

@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { argOf, FAKE_STATE, fakeCalls, HOME, makeAgent, makeFolder, ROOT, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
+const { isAgentSlug, REVIEWER_NAME } = await import("../src/agents/identity.ts");
+const { reviewerSlug } = await import("../src/review/reviews.ts");
+
 let t: TestNeoterm;
 before(async () => {
   t = await startNeoterm();
@@ -250,6 +253,65 @@ describe("AGENT.md", () => {
     const state = await t.neoterm.state();
     assert.ok(state.problems.some((problem) => problem.slug === "quebrado"));
     rmSync(join(HOME, "agents", "quebrado"), { recursive: true });
+  });
+});
+
+describe("o nome dos revisores", () => {
+  // revisor-<n> é a marca dos processos do revisor da revisão n, que o neoterm encerra quando a rodada
+  // termina: um agente com esse nome teria os processos dele encerrados junto.
+  it("criar um agente com o nome de um revisor é recusado, com o motivo; os nomes parecidos valem", async () => {
+    const folder = makeFolder("revisores");
+    for (const [slug, review] of [["revisor-3", 3], ["revisor-03", 3], ["revisor-120", 120]] as const) {
+      const refused = await t.api("/agents", { body: { slug, role: "x", folders: [folder] } });
+      assert.equal(refused.status, 422, slug);
+      assert.equal(refused.body.error, `o nome ${slug} é reservado: é a marca dos processos do revisor da revisão ${review}. Escolha outro nome.`);
+      assert.ok(!existsSync(join(HOME, "agents", slug)), "recusado não deixa pasta para trás");
+    }
+    const similar = ["revisor", "revisor-de-codigo", "revisor-3a", "meu-revisor-3"];
+    for (const slug of similar) {
+      const created = await t.api("/agents", { body: { slug, role: "x", folders: [folder] } });
+      assert.equal(created.status, 201, slug);
+    }
+    const { body } = await t.api<{ agents: { slug: string }[] }>("/agents");
+    const listed = body.agents.map((agent) => agent.slug);
+    assert.deepEqual(similar.filter((slug) => !listed.includes(slug)), [], "os parecidos estão na lista");
+  });
+
+  it("uma pasta com o nome de um revisor, criada à mão, não vira agente: fora da lista e sem turno", async () => {
+    const folder = makeFolder("revisor-a-mao");
+    const file = join(HOME, "agents", "revisor-7", "AGENT.md");
+    const source = `---\nname: Revisor\nfolders:\n  - ${folder}\n---\nRevisa.`;
+    mkdirSync(join(HOME, "agents", "revisor-7"), { recursive: true });
+    writeFileSync(file, source);
+    try {
+      const { body } = await t.api<{ agents: { slug: string }[]; problems: { slug: string }[] }>("/agents");
+      assert.ok(!body.agents.some((agent) => agent.slug === "revisor-7"), "fora da lista");
+      assert.ok(!body.problems.some((problem) => problem.slug === "revisor-7"), "nem como problema");
+      const calls = fakeCalls().length;
+      const requests: [string, { method?: string; body?: unknown }][] = [
+        ["/agents/revisor-7/messages", { body: { text: "oi" } }],
+        ["/agents/revisor-7", {}],
+        ["/agents/revisor-7/definition", {}],
+        ["/agents/revisor-7", { method: "PATCH", body: { title: "x" } }],
+        ["/agents/revisor-7/notes", {}],
+      ];
+      for (const [path, init] of requests) {
+        const response = await t.api(path, init);
+        assert.equal(response.status, 404, `${init.method ?? (init.body ? "POST" : "GET")} ${path}`);
+      }
+      assert.equal(fakeCalls().length, calls, "nenhum turno rodou");
+      assert.equal(readFileSync(file, "utf8"), source, "a edição não gravou nada");
+    } finally {
+      rmSync(join(HOME, "agents", "revisor-7"), { recursive: true });
+    }
+  });
+
+  it("o nome que o revisor recebe nunca é nome de agente", () => {
+    for (const review of [1, 3, 10, 999]) {
+      const slug = reviewerSlug(review);
+      assert.equal(isAgentSlug(slug), false, slug);
+      assert.equal(Number(REVIEWER_NAME.exec(slug)?.[1]), review, slug);
+    }
   });
 });
 
