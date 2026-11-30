@@ -58,8 +58,10 @@ export type TurnSpec = {
   onEvent?: (event: TurnEvent) => void;
 };
 
-/** Como um turno terminou, para quem acompanha todos (a retomada depois do limite do plano). */
-/** Como um turno terminou, e a conta do Claude em que ele rodou (src/accounts.ts). */
+/**
+ * Como um turno terminou, e a conta do Claude em que ele rodou (src/accounts.ts), para quem acompanha
+ * todos (a retomada depois do limite do plano).
+ */
 export type TurnSettled = { ok: true; account?: string } | { ok: false; error: string; account?: string };
 
 export type TurnOutcome = {

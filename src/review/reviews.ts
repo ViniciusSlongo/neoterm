@@ -13,7 +13,7 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
-import { type Account, activeAccount, switchedSince } from "../accounts.ts";
+import { type Account, activeAccount, type LimitReached, switchedSince } from "../accounts.ts";
 import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
 import { conversationById } from "../store/conversations.ts";
@@ -98,6 +98,7 @@ export class Reviews {
   readonly #deliver: (delivery: Delivery) => Promise<unknown>;
   readonly #planUsage: () => PlanUsage | null;
   readonly #turnLimitMs: number;
+  readonly #onLimit: LimitReached;
   /** As rodadas que este motor está rodando ("revisão:rodada"). */
   readonly #active = new Set<string>();
   readonly #aborts = new Set<AbortController>();
@@ -114,8 +115,11 @@ export class Reviews {
       planUsage?: () => PlanUsage | null;
       /** O teto de um turno do revisor; sem isto, REVIEW_TURN_LIMIT_MS (os testes encurtam). */
       turnLimitMs?: number;
+      /** Uma rodada bateu no limite numa conta: o motor pode trocar de conta antes da decisão. */
+      onLimit?: LimitReached;
     },
   ) {
+    this.#onLimit = options.onLimit ?? (async () => {});
     this.#core = core;
     this.#deliver = options.deliver;
     this.#planUsage = options.planUsage ?? (() => null);
@@ -388,6 +392,7 @@ export class Reviews {
     }
     // O limite foi da conta em que a rodada rodou. Se a pessoa trocou de conta no meio, a conta em uso
     // está livre dele: a rodada volta para a fila sem esperar, e as outras não param.
+    await this.#onLimit(account.name, stop.until);
     const switched = await switchedSince(account.name);
     if (!switched) this.#pausedUntil = Math.max(this.#pausedUntil, stop.until.getTime());
     // Volta para a fila sem contar a tentativa: o limite não é culpa da rodada.

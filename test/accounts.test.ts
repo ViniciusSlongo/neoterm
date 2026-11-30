@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -220,8 +220,13 @@ describe("trocar de conta", () => {
 });
 
 describe("o que parou no limite roda de novo na conta nova", () => {
+  // A conta2 fica sem login enquanto o limite acontece: sem outra conta com espaço, a troca automática
+  // não acontece, o trabalho espera, e o teste é o da troca à mão (test/auto-switch.test.ts testa a automática).
+  const loginFile = () => join(accountDir("conta2"), "logged-in");
+
   it("a retomada do turno, a consulta adiada e a revisão pausada rodam logo depois da troca, na conta nova", async () => {
     assert.equal((await use("principal")).status, 200);
+    rmSync(loginFile());
     // Na principal, as três param no limite do plano.
     const project = projectRepo("projeto-limite-contas");
     setScript({ caio: call("register_expectation", { title: "revisão no limite", folder: project.folder, text: EXPECTATION }) });
@@ -252,6 +257,7 @@ describe("o que parou no limite roda de novo na conta nova", () => {
     assert.ok((await roundOf()).notBefore!.getTime() > Date.now() + 30 * 60_000, "a revisão esperava a renovação");
 
     // A troca: as três rodam já, na conta2.
+    writeFileSync(loginFile(), "1");
     assert.equal((await use("conta2")).status, 200);
     await waitFor(async () => (await messagesOf("ana")).some((message) => message.text.includes("ana continuou na conta2")), 20_000);
     await waitFor(async () => (await consultOf()).status === "answered" && (await consultOf()).delivery === "done", 20_000);
@@ -266,6 +272,7 @@ describe("o que parou no limite roda de novo na conta nova", () => {
 
   it("trocar para a mesma conta não solta o que espera a renovação dela", async () => {
     assert.equal((await use("principal")).status, 200);
+    rmSync(loginFile());
     setScript({ ana: [`!erro ${LIMIT}`, "não devia rodar"] });
     await t.neoterm.chat("ana", "trabalha de novo");
     const [parked] = await t.db.select().from(followups).where(and(eq(followups.kind, "plan_limit"), eq(followups.status, "scheduled")));
@@ -275,6 +282,7 @@ describe("o que parou no limite roda de novo na conta nova", () => {
     const [still] = await t.db.select().from(followups).where(eq(followups.id, parked.id));
     assert.deepEqual([still?.status, still?.dueAt.getTime()], ["scheduled", parked.dueAt.getTime()]);
     await t.db.update(followups).set({ status: "cancelled" }).where(eq(followups.id, parked.id));
+    writeFileSync(loginFile(), "1");
   });
 });
 

@@ -113,9 +113,9 @@ mensagem diz ao agente o que fazer. O seu push manual passa.
 
 ## Contas do Claude
 
-Os agentes rodam com o login do Claude Code. Quando o plano de uma conta acaba, dá para trocar para
-outra, e tudo continua: cada agente segue a mesma conversa, com a mesma memória, as mesmas skills e o
-mesmo histórico. Trocar muda só a conta que paga os turnos.
+Os agentes rodam com o login do Claude Code. Quando o plano de uma conta acaba, o neoterm troca
+para outra, e tudo continua: cada agente segue a mesma conversa, com a mesma memória, as mesmas
+skills e o mesmo histórico. Trocar muda só a conta que paga os turnos.
 
 | O quê | Como |
 | --- | --- |
@@ -125,6 +125,10 @@ mesmo histórico. Trocar muda só a conta que paga os turnos.
 | Ver o uso de cada conta | `neoterm account list` |
 | Sair de uma conta | `neoterm account remove conta2` |
 
+- A troca é sozinha: quando a conta em uso chega ao limite, o neoterm passa para a próxima da lista
+  que tem login e espaço, e deixa uma linha no log do motor. Ele fica nela até ela acabar. Se todas
+  estiverem no limite, o trabalho espera, e o neoterm troca em até 30 s depois que uma renovar. A
+  conta que você escolhe à mão vale até chegar ao limite.
 - A troca vale para todo turno que começa depois: conversas, grupos, rotinas, retornos, consultas
   entre agentes e o revisor. O turno que já roda termina na conta em que começou.
 - O que tinha parado no limite do plano roda de novo logo depois da troca, na conta nova. Um turno

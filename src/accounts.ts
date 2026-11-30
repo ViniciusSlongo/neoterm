@@ -97,6 +97,9 @@ export async function switchedSince(turnAccount: string | undefined): Promise<st
   return active !== turnAccount ? active : undefined;
 }
 
+/** Um turno numa conta bateu no limite do plano, até `until` (a conta pode não se saber). */
+export type LimitReached = (account: string | undefined, until: Date) => Promise<void>;
+
 /** O que o ambiente de um processo do Claude Code ganha para rodar numa conta. */
 export function accountEnv(account: Account): ExtraEnv {
   return account.configDir ? { CLAUDE_CONFIG_DIR: account.configDir } : {};

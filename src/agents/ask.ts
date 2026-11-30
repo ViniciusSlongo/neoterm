@@ -4,7 +4,7 @@ import { messages } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import { type PlanUsage, planLimitRetryAt } from "../runner/claude.ts";
-import { switchedSince } from "../accounts.ts";
+import { type LimitReached, switchedSince } from "../accounts.ts";
 import { getGroupById } from "../groups/store.ts";
 import { agentRowById, conversationById, conversationSession, ensureAgentRow, mainConversation, withNotices } from "../store/conversations.ts";
 import {
@@ -101,6 +101,8 @@ export class Consults {
   readonly #planUsage: () => PlanUsage | null;
   readonly #waitMs: number;
   /** Os consultados com um despacho andando; e os que pediram outro enquanto isso. */
+  /** Um turno bateu no limite numa conta: o motor pode trocar de conta antes da decisão. */
+  readonly #onLimit: LimitReached;
   readonly #draining = new Set<string>();
   readonly #again = new Set<string>();
   /** Chamadas esperando a consulta delas mudar (terminar ou voltar para a fila). */
@@ -109,11 +111,12 @@ export class Consults {
 
   constructor(
     core: Core,
-    options: { deliver: (delivery: Delivery) => Promise<unknown>; planUsage?: () => PlanUsage | null; waitMs?: number },
+    options: { deliver: (delivery: Delivery) => Promise<unknown>; planUsage?: () => PlanUsage | null; waitMs?: number; onLimit?: LimitReached },
   ) {
     this.#core = core;
     this.#deliver = options.deliver;
     this.#planUsage = options.planUsage ?? (() => null);
+    this.#onLimit = options.onLimit ?? (async () => {});
     this.#waitMs = options.waitMs ?? ASK_WAIT_MS;
   }
 
@@ -341,6 +344,7 @@ export class Consults {
       if (outcome.ok) return await finishConsult(db, id, { status: "answered", answer: outcome.text, runId: outcome.runId }, now());
       const error = outcome.error ?? "erro desconhecido";
       const retryAt = planLimitRetryAt(error, now(), this.#planUsage());
+      if (retryAt) await this.#onLimit(outcome.account, retryAt);
       if (retryAt && (await switchedSince(outcome.account))) {
         // O limite foi da conta de antes da troca: roda de novo já, na conta em uso. Para quem espera,
         // nada mudou (undefined), e a fila segue com ela na frente.

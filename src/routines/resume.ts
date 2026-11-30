@@ -1,5 +1,5 @@
 import { and, count, eq, gt, gte, inArray, ne } from "drizzle-orm";
-import { switchedSince } from "../accounts.ts";
+import { type LimitReached, switchedSince } from "../accounts.ts";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { errorMessage } from "../db/client.ts";
@@ -76,10 +76,13 @@ export function decideResume(input: {
 export class PlanLimitResumes {
   readonly #core: Core;
   readonly #usage: () => PlanUsage | null;
+  readonly #onLimit: LimitReached;
 
-  constructor(core: Core, usage: () => PlanUsage | null = () => null) {
+  /** `onLimit`: um turno bateu no limite numa conta; o motor pode trocar de conta antes da decisão. */
+  constructor(core: Core, usage: () => PlanUsage | null = () => null, onLimit: LimitReached = async () => {}) {
     this.#core = core;
     this.#usage = usage;
+    this.#onLimit = onLimit;
   }
 
   /** Depois de todo turno (src/runner/turn.ts). Nunca lança: um erro aqui não pode esconder o do turno. */
@@ -104,6 +107,7 @@ export class PlanLimitResumes {
     const at = now();
     const renewal = planLimitRetryAt(error, at, this.#usage());
     if (!renewal) return;
+    await this.#onLimit(account, renewal);
     const switched = await switchedSince(account);
     const resumeAt = switched ? at : renewal;
     const session = this.#session(spec);

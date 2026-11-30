@@ -8,7 +8,8 @@ import { GroupEngine } from "./groups/engine.ts";
 import { McpHub } from "./mcp/hub.ts";
 import { neotermTools } from "./mcp/tools.ts";
 import type { PlanUsage } from "./runner/claude.ts";
-import { AccountRefused, accountStatus, activeAccount, findAccount, listAccounts, PRINCIPAL, principal } from "./accounts.ts";
+import { type Account, AccountRefused, accountStatus, activeAccount, findAccount, listAccounts, PRINCIPAL, principal } from "./accounts.ts";
+import { describeWhen } from "./routines/schedule.ts";
 import { readSettings, writeSettings } from "./config.ts";
 import { errorMessage } from "./db/client.ts";
 import { RoutineRunner } from "./routines/runner.ts";
@@ -41,6 +42,10 @@ export class Neoterm {
   readonly #usage = new Map<string, PlanUsage>();
   /** A conta em uso (src/accounts.ts), lida da configuração ao ligar, a cada estado e a cada troca. */
   #active = PRINCIPAL;
+  /** Até quando cada conta está no limite do plano, pelo aviso dos turnos que bateram nele. */
+  readonly #limitedUntil = new Map<string, number>();
+  /** Uma troca de conta por vez: a automática e a da pessoa não se cruzam. */
+  #switching: Promise<unknown> = Promise.resolve();
   readonly #startedAt = new Date();
 
   constructor(
@@ -66,20 +71,24 @@ export class Neoterm {
       settled: (spec, result) => this.resumes.settled(spec, result),
     });
     this.core = { db, bus, engine, now };
-    this.resumes = new PlanLimitResumes(this.core, () => this.#planUsage());
+    const onLimit = (account: string | undefined, until: Date) => this.limitReached(account, until);
+    this.resumes = new PlanLimitResumes(this.core, () => this.#planUsage(), onLimit);
     this.groups = new GroupEngine(this.core);
     this.consults = new Consults(this.core, {
       deliver: (delivery) => deliver(this.core, this.groups, delivery),
       planUsage: () => this.#planUsage(),
+      onLimit,
       ...(options.askWaitMs !== undefined ? { waitMs: options.askWaitMs } : {}),
     });
     this.reviews = new Reviews(this.core, {
       deliver: (delivery) => deliver(this.core, this.groups, delivery),
       planUsage: () => this.#planUsage(),
+      onLimit,
       ...(options.reviewTurnMs !== undefined ? { turnLimitMs: options.reviewTurnMs } : {}),
     });
     this.routines = new RoutineRunner(this.core, this.groups);
-    this.scheduler = new Scheduler(this.core, this.routines, [this.consults, this.reviews]);
+    // A cada 30 s, também a troca automática: a conta em uso no limite, e outra que renovou.
+    this.scheduler = new Scheduler(this.core, this.routines, [this.consults, this.reviews, { sweep: () => this.#autoSwitch() }]);
     this.idle = new IdleWatch(this.core, options.idleMs !== undefined ? { idleMs: options.idleMs } : {});
     bus.subscribe((event) => {
       if (event.type === "plan_usage") this.#usage.set(event.account, event.usage);
@@ -123,18 +132,80 @@ export class Neoterm {
     if (!account) throw new AccountRefused(`não existe a conta ${name}: rode neoterm account add ${name} num terminal`);
     const status = await accountStatus(account);
     if (status.state !== "logged-in") throw new AccountRefused(`${account.name} está sem login: rode neoterm account add ${account.name} num terminal`);
+    await this.#serial(async () => {
+      // A pessoa escolheu: o limite que o neoterm conhecia desta conta deixa de valer (ela pode saber
+      // que a conta renovou). Se um turno bater no limite nela de novo, a troca automática segue.
+      this.#limitedUntil.delete(account.name);
+      await this.#switchTo(account);
+    });
+    return { name: account.name, active: true, loggedIn: true, plan: status.state === "logged-in" ? (status.plan ?? null) : null, usage: this.#usage.get(account.name) ?? null };
+  }
+
+  /**
+   * Um turno numa conta bateu no limite do plano, até `until`. Se é a conta em uso, o neoterm passa
+   * para outra com login e espaço (a troca automática), antes de quem chamou decidir se espera a
+   * renovação: o que parou roda já na conta nova.
+   */
+  async limitReached(account: string | undefined, until: Date): Promise<void> {
+    if (!account) return;
+    this.#limitedUntil.set(account, Math.max(this.#limitedUntil.get(account) ?? 0, until.getTime()));
+    await this.#autoSwitch();
+  }
+
+  /**
+   * A troca automática: a conta em uso está sabidamente no limite, e há outra com login e espaço, a
+   * próxima depois dela na lista, dando a volta. Todas no limite: não troca, e o trabalho espera a
+   * conta dele; a varredura de 30 s troca quando uma renovar. Fica na conta nova até ela acabar.
+   */
+  #autoSwitch(): Promise<void> {
+    return this.#serial(async () => {
+      const now = this.core.now().getTime();
+      const active = await this.#readActive();
+      const until = this.#limitedUntil.get(active.name);
+      if (until === undefined || until <= now) return;
+      const all = await listAccounts();
+      const at = all.findIndex((account) => account.name === active.name);
+      for (let step = 1; step < all.length; step++) {
+        const candidate = all[(at + step) % all.length]!;
+        if (this.#atLimit(candidate.name, now)) continue;
+        if ((await accountStatus(candidate)).state !== "logged-in") continue;
+        await this.#switchTo(candidate);
+        const when = describeWhen(new Date(until), (await readSettings()).timezone, this.core.now());
+        console.log(`conta do Claude: ${active.name} chegou ao limite (renova ${when}); os próximos turnos rodam na ${candidate.name}`);
+        return;
+      }
+    }).catch((error: unknown) => console.error(`troca automática de conta: ${errorMessage(error)}`));
+  }
+
+  /** Se a conta está sabidamente no limite: um turno bateu nele e ainda não renovou, ou uma janela do plano está a 100%. */
+  #atLimit(name: string, now: number): boolean {
+    if ((this.#limitedUntil.get(name) ?? 0) > now) return true;
+    const usage = this.#usage.get(name);
+    return [usage?.fiveHour, usage?.sevenDay].some((window) => window !== undefined && window.utilization >= 1 && window.resetsAt.getTime() > now);
+  }
+
+  /**
+   * Passa a conta em uso: vale para todo turno que começa depois (o que já roda termina na dele), e
+   * fica na configuração. O que esperava a renovação do plano da conta anterior roda agora, na nova:
+   * as retomadas, as consultas e as revisões.
+   */
+  async #switchTo(account: Account): Promise<void> {
     const before = await this.#readActive();
     const { account: _old, ...settings } = await readSettings();
     await writeSettings(account.name === PRINCIPAL ? settings : { ...settings, account: account.name });
     this.#active = account.name;
     this.core.bus.changed("settings");
-    if (before.name !== account.name) {
-      await this.resumes.retryNow();
-      await this.consults.retryNow();
-      await this.reviews.retryNow();
-      void this.scheduler.tick().catch((error: unknown) => console.error(`troca de conta: ${errorMessage(error)}`));
-    }
-    return { name: account.name, active: true, loggedIn: true, plan: status.state === "logged-in" ? (status.plan ?? null) : null, usage: this.#usage.get(account.name) ?? null };
+    if (before.name === account.name) return;
+    await this.resumes.retryNow();
+    await this.consults.retryNow();
+    await this.reviews.retryNow();
+    void this.scheduler.tick().catch((error: unknown) => console.error(`troca de conta: ${errorMessage(error)}`));
+  }
+
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#switching.then(work);
+    this.#switching = run.catch(() => {});
+    return run;
   }
 
   async #readActive() {
