@@ -8,6 +8,7 @@ import { argOf, fakeCalls, HOME, makeAgent, startNeoterm, type TestNeoterm, wait
 const { followups, messages, routines, runs, attention } = await import("../src/db/schema.ts");
 const { FATIGUE_LIMIT } = await import("../src/routines/runner.ts");
 const { MAX_ENABLED } = await import("../src/routines/store.ts");
+const { Scheduler } = await import("../src/routines/scheduler.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -80,6 +81,41 @@ describe("regras das rotinas", () => {
 
 describe("o relógio", () => {
   before(() => makeAgent("relogio", { name: "Relógio" }));
+
+  it("um pedido de passada durante outra não se perde: roda uma depois, para todos os pedidos; parado, nenhuma", async () => {
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let sweeps = 0;
+    let scheduler: InstanceType<typeof Scheduler>;
+    // Durante a primeira passada, três pedidos de outra (como a troca automática de conta pede).
+    const asking = {
+      async sweep() {
+        sweeps += 1;
+        if (sweeps === 1) for (let request = 0; request < 3; request++) void scheduler.tick();
+      },
+    };
+    scheduler = new Scheduler(t.neoterm.core, t.neoterm.routines, [asking]);
+    await scheduler.tick();
+    await waitFor(() => sweeps === 2);
+    await pause(200);
+    assert.equal(sweeps, 2, "uma passada a mais para os três pedidos");
+
+    // Parado no meio da passada: o pedido feito antes da parada não roda outra.
+    sweeps = 0;
+    const stopping = {
+      async sweep() {
+        sweeps += 1;
+        void scheduler.tick();
+        scheduler.stop();
+      },
+    };
+    scheduler = new Scheduler(t.neoterm.core, t.neoterm.routines, [stopping]);
+    await scheduler.tick();
+    await pause(200);
+    assert.equal(sweeps, 1);
+    // E parado, nenhuma passada roda.
+    assert.deepEqual(await scheduler.tick(), { fired: [], skipped: [], followups: [] });
+    assert.equal(sweeps, 1);
+  });
 
   it("dispara a rotina vencida, sozinho, e a resposta entra na conversa", async () => {
     const routine = await newRoutine("relogio", "resumo", "!ferramenta Read extratos.csv\nresuma os extratos");

@@ -32,6 +32,9 @@ export class Scheduler {
   readonly #queues: readonly { sweep(): Promise<void> }[];
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
+  /** Pediram uma passada enquanto outra rodava: ela roda logo que esta termina (uma só para todos os pedidos). */
+  #again = false;
+  #stopped = false;
 
   constructor(core: Core, runner: RoutineRunner, queues: readonly { sweep(): Promise<void> }[] = []) {
     this.#core = core;
@@ -40,19 +43,29 @@ export class Scheduler {
   }
 
   start(): void {
+    this.#stopped = false;
     void this.tick();
     this.#timer = setInterval(() => void this.tick(), SWEEP_INTERVAL_MS);
     this.#timer.unref?.();
   }
 
   stop(): void {
+    this.#stopped = true;
     if (this.#timer) clearInterval(this.#timer);
   }
 
-  /** Uma passada. Devolve o que disparou e o que pulou; os turnos seguem rodando depois. */
+  /**
+   * Uma passada. Devolve o que disparou e o que pulou; os turnos seguem rodando depois. Pedida durante
+   * outra passada (uma troca de conta, uma retomada marcada para agora), ela não se perde: roda logo
+   * que a outra termina. Com o motor parado, nenhuma roda.
+   */
   async tick(now: Date = this.#core.now()): Promise<TickResult> {
     const result: TickResult = { fired: [], skipped: [], followups: [] };
-    if (this.#ticking) return result;
+    if (this.#stopped) return result;
+    if (this.#ticking) {
+      this.#again = true;
+      return result;
+    }
     this.#ticking = true;
     const { db, bus } = this.#core;
     try {
@@ -111,6 +124,10 @@ export class Scheduler {
       for (const queue of this.#queues) await queue.sweep();
     } finally {
       this.#ticking = false;
+      const again = this.#again;
+      this.#again = false;
+      // Parado o motor nesse meio-tempo, a passada pedida volta sem fazer nada (a primeira linha de tick).
+      if (again) void this.tick().catch((error: unknown) => console.error(`relógio: ${errorMessage(error)}`));
     }
     return result;
   }

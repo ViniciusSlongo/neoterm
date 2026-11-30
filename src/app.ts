@@ -72,7 +72,8 @@ export class Neoterm {
     });
     this.core = { db, bus, engine, now };
     const onLimit = (account: string | undefined, until: Date) => this.limitReached(account, until);
-    this.resumes = new PlanLimitResumes(this.core, () => this.#planUsage(), onLimit);
+    const wake = () => void this.scheduler.tick().catch((error: unknown) => console.error(`relógio: ${errorMessage(error)}`));
+    this.resumes = new PlanLimitResumes(this.core, () => this.#planUsage(), onLimit, wake);
     this.groups = new GroupEngine(this.core);
     this.consults = new Consults(this.core, {
       deliver: (delivery) => deliver(this.core, this.groups, delivery),

@@ -77,12 +77,17 @@ export class PlanLimitResumes {
   readonly #core: Core;
   readonly #usage: () => PlanUsage | null;
   readonly #onLimit: LimitReached;
+  readonly #wake: () => void;
 
-  /** `onLimit`: um turno bateu no limite numa conta; o motor pode trocar de conta antes da decisão. */
-  constructor(core: Core, usage: () => PlanUsage | null = () => null, onLimit: LimitReached = async () => {}) {
+  /**
+   * `onLimit`: um turno bateu no limite numa conta; o motor pode trocar de conta antes da decisão.
+   * `wake`: pede uma passada do agendador, para uma retomada marcada para agora rodar já.
+   */
+  constructor(core: Core, usage: () => PlanUsage | null = () => null, onLimit: LimitReached = async () => {}, wake: () => void = () => {}) {
     this.#core = core;
     this.#usage = usage;
     this.#onLimit = onLimit;
+    this.#wake = wake;
   }
 
   /** Depois de todo turno (src/runner/turn.ts). Nunca lança: um erro aqui não pode esconder o do turno. */
@@ -155,6 +160,9 @@ export class PlanLimitResumes {
     });
     bus.changed("messages", spec.scope);
     bus.changed("routines");
+    // Marcada para agora (a conta mudou, talvez nesta mesma hora, pela troca automática): a passada que
+    // a troca pediu pode ter rodado antes de a retomada existir. Pede outra, para ela rodar já.
+    if (switched) this.#wake();
   }
 
   /**

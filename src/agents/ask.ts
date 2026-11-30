@@ -100,9 +100,9 @@ export class Consults {
   readonly #deliver: (delivery: Delivery) => Promise<unknown>;
   readonly #planUsage: () => PlanUsage | null;
   readonly #waitMs: number;
-  /** Os consultados com um despacho andando; e os que pediram outro enquanto isso. */
   /** Um turno bateu no limite numa conta: o motor pode trocar de conta antes da decisão. */
   readonly #onLimit: LimitReached;
+  /** Os consultados com um despacho andando; e os que pediram outro enquanto isso. */
   readonly #draining = new Set<string>();
   readonly #again = new Set<string>();
   /** Chamadas esperando a consulta delas mudar (terminar ou voltar para a fila). */

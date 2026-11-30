@@ -59,12 +59,6 @@ async function fresh(): Promise<void> {
 const calls = (agent: string) => fakeCalls().filter((entry) => entry.agent === agent);
 const active = async () => (await readSettings()).account ?? "principal";
 const idle = () => waitFor(() => t.neoterm.core.engine.running.length === 0, 20_000);
-/** Roda a varredura do agendador até a condição valer (cada tick é o que o agendador faz a cada 30 s). */
-const ticking = (condition: () => boolean | Promise<boolean>) =>
-  waitFor(async () => {
-    await t.neoterm.scheduler.tick();
-    return condition();
-  }, 15_000);
 const use = (name: string) => t.api("/accounts/use", { body: { name } });
 
 describe("a troca automática de conta", () => {
@@ -77,10 +71,12 @@ describe("a troca automática de conta", () => {
       await t.neoterm.chat("ana", "trabalha");
       // Na principal: a próxima é a conta2, com login.
       assert.equal(await active(), "conta2");
-      await ticking(() => calls("ana").length - before >= 2);
+      // Sem varredura do agendador no meio (o motor de teste não tem o relógio de 30 s): a retomada
+      // roda logo depois da troca, pela passada que o próprio neoterm pede.
+      await waitFor(() => calls("ana").length - before >= 2, 10_000);
       // Na conta2: a conta3 não tem login; vai para a conta4.
       await waitFor(async () => (await active()) === "conta4", 10_000);
-      await ticking(() => calls("ana").length - before >= 3);
+      await waitFor(() => calls("ana").length - before >= 3, 10_000);
       await idle();
       const turns = calls("ana").slice(before);
       assert.deepEqual(turns.map((turn) => turn.configDir), [null, accountDir("conta2"), accountDir("conta4")]);
@@ -157,7 +153,8 @@ describe("a troca automática de conta", () => {
     try {
       await t.neoterm.scheduler.tick();
       assert.equal(await active(), "conta2");
-      await ticking(() => calls("beto").length - before >= 2);
+      // A varredura que trocou pediu outra, que roda logo que ela termina: a retomada não espera 30 s.
+      await waitFor(() => calls("beto").length - before >= 2, 10_000);
       await idle();
     } finally {
       offsetMs = 0;
