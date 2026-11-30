@@ -4,6 +4,7 @@ import { messages } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import { type PlanUsage, planLimitRetryAt } from "../runner/claude.ts";
+import { switchedSince } from "../accounts.ts";
 import { getGroupById } from "../groups/store.ts";
 import { agentRowById, conversationById, conversationSession, ensureAgentRow, mainConversation, withNotices } from "../store/conversations.ts";
 import {
@@ -29,6 +30,7 @@ import {
   staleQueued,
   stopAwaiting,
   releaseDeferred,
+  retryConsult,
 } from "./consults.ts";
 import type { Delivery } from "./deliver.ts";
 import { AgentNotFound, AgentProblem, listAgents, loadAgent } from "./identity.ts";
@@ -339,6 +341,12 @@ export class Consults {
       if (outcome.ok) return await finishConsult(db, id, { status: "answered", answer: outcome.text, runId: outcome.runId }, now());
       const error = outcome.error ?? "erro desconhecido";
       const retryAt = planLimitRetryAt(error, now(), this.#planUsage());
+      if (retryAt && (await switchedSince(outcome.account))) {
+        // O limite foi da conta de antes da troca: roda de novo já, na conta em uso. Para quem espera,
+        // nada mudou (undefined), e a fila segue com ela na frente.
+        await retryConsult(db, id, outcome.runId);
+        return undefined;
+      }
       if (retryAt) return await deferConsult(db, id, retryAt, outcome.runId);
       return await fail(error, outcome.runId);
     } catch (error) {

@@ -59,7 +59,8 @@ export type TurnSpec = {
 };
 
 /** Como um turno terminou, para quem acompanha todos (a retomada depois do limite do plano). */
-export type TurnSettled = { ok: true } | { ok: false; error: string };
+/** Como um turno terminou, e a conta do Claude em que ele rodou (src/accounts.ts). */
+export type TurnSettled = { ok: true; account?: string } | { ok: false; error: string; account?: string };
 
 export type TurnOutcome = {
   ok: boolean;
@@ -69,6 +70,8 @@ export type TurnOutcome = {
   messageId?: string;
   /** Mandadas durante o turno e não lidas (o turno caiu antes): quem chama manda de novo. */
   leftover?: string[];
+  /** A conta do Claude em que o turno rodou. */
+  account?: string;
 };
 
 /**
@@ -255,9 +258,9 @@ export class TurnEngine {
       const last = recorder.responses.at(-1);
       const durationMs = Date.now() - started;
       await db.update(runs).set({ status: "succeeded", durationMs, finishedAt: new Date() }).where(eq(runs.id, run.id));
-      await this.#afterTurn(spec, { ok: true });
+      await this.#afterTurn(spec, { ok: true, account: account.name });
       emit({ type: "done", messageId: last?.messageId ?? "", durationMs });
-      return { ok: true, text: last?.text ?? "", runId: run.id, ...(last ? { messageId: last.messageId } : {}) };
+      return { ok: true, text: last?.text ?? "", runId: run.id, account: account.name, ...(last ? { messageId: last.messageId } : {}) };
     } catch (error) {
       const reason = errorMessage(error);
       await db
@@ -267,10 +270,10 @@ export class TurnEngine {
       await recorder.saveResponse().catch(() => {});
       await recorder.end().catch(() => {});
       // Depois da resposta gravada: o aviso de uma retomada entra na conversa depois do que ele disse.
-      await this.#afterTurn(spec, { ok: false, error: reason });
+      await this.#afterTurn(spec, { ok: false, error: reason, account: account.name });
       emit({ type: "error", message: reason });
       const leftover = input.close();
-      return { ok: false, text: recorder.responses.at(-1)?.text ?? "", error: reason, runId: run.id, ...(leftover.length ? { leftover } : {}) };
+      return { ok: false, text: recorder.responses.at(-1)?.text ?? "", error: reason, runId: run.id, account: account.name, ...(leftover.length ? { leftover } : {}) };
     } finally {
       input.close();
       if (this.#inputs.get(spec.conversationId) === input) this.#inputs.delete(spec.conversationId);

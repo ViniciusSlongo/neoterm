@@ -127,7 +127,9 @@ mesmo histórico. Trocar muda só a conta que paga os turnos.
 
 - A troca vale para todo turno que começa depois: conversas, grupos, rotinas, retornos, consultas
   entre agentes e o revisor. O turno que já roda termina na conta em que começou.
-- O que tinha parado no limite do plano roda de novo logo depois da troca, na conta nova.
+- O que tinha parado no limite do plano roda de novo logo depois da troca, na conta nova. Um turno
+  que ainda rodava na conta antiga e bate no limite depois da troca também roda de novo logo, na
+  nova.
 - Com mais de uma conta, o rodapé mostra a conta em uso e o plano dela.
 - O primeiro turno de cada agente depois da troca gasta mais: o cache do Claude é por conta.
 - Cada conta extra é uma pasta do Claude Code em `~/.neoterm/accounts/<nome>/`, com o login dela no

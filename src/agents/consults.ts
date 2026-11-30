@@ -201,6 +201,19 @@ export async function expireConsult(db: Database, id: string, error: string, now
   return row;
 }
 
+/**
+ * O limite foi da conta do Claude de antes da troca: volta para a fila sem esperar, para rodar de novo
+ * já, na conta em uso. Quem perguntou continua esperando como estava (awaiting não muda).
+ */
+export async function retryConsult(db: Database, id: string, runId?: string): Promise<Consult | undefined> {
+  const [row] = await db
+    .update(consults)
+    .set({ status: "queued", notBefore: null, ...(runId ? { runId } : {}) })
+    .where(and(eq(consults.id, id), eq(consults.status, "running")))
+    .returning();
+  return row;
+}
+
 /** A conta do Claude mudou: as perguntas adiadas pelo limite do plano da conta anterior voltam a valer já. */
 export async function releaseDeferred(db: Database, now: Date): Promise<void> {
   await db.update(consults).set({ notBefore: null }).where(and(eq(consults.status, "queued"), gt(consults.notBefore, now)));

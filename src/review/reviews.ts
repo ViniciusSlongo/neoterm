@@ -13,7 +13,7 @@ import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
-import { type Account, activeAccount } from "../accounts.ts";
+import { type Account, activeAccount, switchedSince } from "../accounts.ts";
 import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
 import { conversationById } from "../store/conversations.ts";
@@ -362,7 +362,7 @@ export class Reviews {
       let answer = await turn(prompt, true);
       // A sessão sumiu e uma nova foi aberta: o pedido inteiro, nela.
       if (answer.kind === "lost") answer = await turn(await this.#roundPrompt(review, round, version), true);
-      if (answer.kind !== "answer") return this.#stopTurn(round, answer);
+      if (answer.kind !== "answer") return this.#stopTurn(round, answer, account);
       text = answer.text;
       await db.update(reviewRounds).set({ output: text }).where(this.#key(round));
     }
@@ -371,7 +371,7 @@ export class Reviews {
       // A marca vai junto com a resposta corrigida, numa escrita só: se o turno parar, ou o motor cair,
       // antes de ela chegar, a correção é pedida de novo da próxima vez.
       const answer = await turn(correctionPrompt(read.problems, round), false);
-      if (answer.kind !== "answer") return this.#stopTurn(round, answer);
+      if (answer.kind !== "answer") return this.#stopTurn(round, answer, account);
       text = answer.text;
       await db.update(reviewRounds).set({ output: text, correctionAsked: true }).where(this.#key(round));
       read = readVerdict(text, context);
@@ -380,17 +380,20 @@ export class Reviews {
   }
 
   /** O turno parou sem resposta: no limite do plano, espera a renovação; parando, fica para o próximo início; senão, falha. */
-  async #stopTurn(round: ReviewRound, stop: Exclude<Turn, { kind: "answer" }>): Promise<void> {
+  async #stopTurn(round: ReviewRound, stop: Exclude<Turn, { kind: "answer" }>, account: Account): Promise<void> {
     if (stop.kind === "stopped") return;
     if (stop.kind === "error" || stop.kind === "lost") {
       await this.#finish(round, { error: stop.kind === "lost" ? "a sessão do revisor sumiu duas vezes" : stop.error });
       return;
     }
-    this.#pausedUntil = Math.max(this.#pausedUntil, stop.until.getTime());
+    // O limite foi da conta em que a rodada rodou. Se a pessoa trocou de conta no meio, a conta em uso
+    // está livre dele: a rodada volta para a fila sem esperar, e as outras não param.
+    const switched = await switchedSince(account.name);
+    if (!switched) this.#pausedUntil = Math.max(this.#pausedUntil, stop.until.getTime());
     // Volta para a fila sem contar a tentativa: o limite não é culpa da rodada.
     await this.#core.db
       .update(reviewRounds)
-      .set({ status: "queued", notBefore: stop.until, attempts: sql`${reviewRounds.attempts} - 1` })
+      .set({ status: "queued", notBefore: switched ? null : stop.until, attempts: sql`${reviewRounds.attempts} - 1` })
       .where(and(this.#key(round), eq(reviewRounds.status, "running")));
     this.#core.bus.changed("reviews");
   }

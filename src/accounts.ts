@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, readlink, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { ACCOUNTS_DIR, CLAUDE_BIN, CLAUDE_HOME, type Settings } from "./config.ts";
+import { ACCOUNTS_DIR, CLAUDE_BIN, CLAUDE_HOME, readSettings, type Settings } from "./config.ts";
 import { capture, type ExtraEnv, interactive, parseClaudeStatus, type ProviderStatus } from "./providers.ts";
 
 /*
@@ -85,6 +85,17 @@ export async function activeAccount(settings: Pick<Settings, "account">): Promis
   return principal;
 }
 const warned = new Set<string>();
+
+/**
+ * A conta em uso agora, se for outra que não aquela em que um turno rodou: o limite do plano que
+ * chegou nesse turno não é da conta em uso, e o que parou pode rodar de novo já, nela. undefined se
+ * é a mesma, ou se não se sabe a conta do turno.
+ */
+export async function switchedSince(turnAccount: string | undefined): Promise<string | undefined> {
+  if (!turnAccount) return undefined;
+  const active = (await activeAccount(await readSettings())).name;
+  return active !== turnAccount ? active : undefined;
+}
 
 /** O que o ambiente de um processo do Claude Code ganha para rodar numa conta. */
 export function accountEnv(account: Account): ExtraEnv {

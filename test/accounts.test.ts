@@ -130,7 +130,8 @@ describe("entrar com mais uma conta", () => {
     );
     const listed = await cli(["account", "list"]);
     assert.equal(listed.code, 0, listed.out);
-    assert.match(listed.out, /● principal\s+plano pro · 5 h \d+% · semana \d+% · em uso|● principal\s+plano pro · em uso/);
+    // Nenhum turno rodou ainda: sem o uso do plano (o teste do uso por conta confere a linha com ele).
+    assert.match(listed.out, /● principal\s+plano pro · em uso\n/);
     assert.match(listed.out, /○ conta2\s+plano pro/);
     assert.match(listed.out, /○ conta3\s+sem login/);
   });
@@ -277,6 +278,105 @@ describe("o que parou no limite roda de novo na conta nova", () => {
   });
 });
 
+describe("o que bate no limite na conta antiga depois da troca roda já na conta em uso", () => {
+  const reviewerCalls = () => fakeCalls().filter((entry) => entry.agent === "revisor");
+  /** Espera o Claude falso registrar uma chamada nova de um agente (o processo dele começou). */
+  const started = async (agent: string, before: number) => waitFor(() => fakeCalls().filter((entry) => entry.agent === agent).length > before);
+  const count = (agent: string) => fakeCalls().filter((entry) => entry.agent === agent).length;
+
+  it("o turno do agente: a retomada é para já, roda na conta2 na mesma sessão, e o aviso diz por quê", async () => {
+    assert.equal((await use("principal")).status, 200);
+    setScript({ ana: [`!dormir 1500\n!erro ${LIMIT}`, "ana retomou na conta2"] });
+    const before = count("ana");
+    const turn = t.neoterm.chat("ana", "trabalha devagar");
+    await started("ana", before);
+    const first = lastCall("ana");
+    assert.equal(first.configDir, null, "começou na principal");
+    const session = argOf(first, "--resume") ?? argOf(first, "--session-id");
+    // A troca enquanto o turno roda; ele bate no limite depois dela.
+    assert.equal((await use("conta2")).status, 200);
+    await turn;
+    const [parked] = await t.db.select().from(followups).where(and(eq(followups.kind, "plan_limit"), eq(followups.status, "scheduled")));
+    assert.ok(parked, "a retomada ficou agendada");
+    assert.ok(parked.dueAt.getTime() <= Date.now(), `a retomada é para já, e não para a renovação da principal (${parked.dueAt.toISOString()})`);
+    const notice = "O plano da conta principal chegou ao limite. A conta em uso agora é a conta2: o neoterm retoma esta conversa nela em seguida.";
+    assert.ok((await messagesOf("ana")).some((message) => message.text === notice), "o aviso na conversa");
+    // A varredura seguinte do agendador a roda.
+    await t.neoterm.scheduler.tick();
+    await waitFor(async () => (await messagesOf("ana")).some((message) => message.text === "ana retomou na conta2"), 15_000);
+    const resumed = lastCall("ana");
+    assert.equal(resumed.configDir, accountDir("conta2"));
+    assert.equal(argOf(resumed, "--resume"), session, "a mesma sessão");
+    assert.match(resumed.prompt, /^\[Pode continuar\]\nO seu último turno nesta conversa parou no limite do plano do Claude/);
+    await idle();
+    assert.equal((await use("principal")).status, 200);
+  });
+
+  it("a consulta: roda de novo já, na conta2, e a resposta chega a quem perguntou, sem dizer que ele foi pausado", async () => {
+    assert.equal((await use("principal")).status, 200);
+    setScript({
+      beto: [`!dormir 1500\n!erro ${LIMIT}`, "beto respondeu depois da troca"],
+      caio: [`!mcp ask_agent ${JSON.stringify({ agent: "beto", question: "trocou no meio?" })}`, "caio leu a resposta"],
+    });
+    const before = count("beto");
+    const asking = t.neoterm.chat("caio", "pergunta ao beto");
+    await started("beto", before);
+    assert.equal(lastCall("beto").configDir, null, "começou na principal");
+    assert.equal((await use("conta2")).status, 200);
+    const reply = (await asking).text;
+    const consult = async () => (await t.db.select().from(consults).where(eq(consults.question, "trocou no meio?")))[0]!;
+    await waitFor(async () => (await consult()).status === "answered", 15_000);
+    assert.equal(count("beto") - before, 2, "rodou duas vezes: a do limite e a de novo");
+    assert.equal(lastCall("beto").configDir, accountDir("conta2"));
+    assert.doesNotMatch(reply, /pausado|não pôde responder agora/);
+    // A resposta chega uma vez só: na própria chamada, ou depois, numa entrega na conversa de quem
+    // perguntou (se a espera da chamada acabou antes).
+    const inReply = reply.includes("beto respondeu depois da troca");
+    const delivered = async () => (await messagesOf("caio")).filter((message) => message.author === "system" && message.text.includes("beto respondeu depois da troca")).length;
+    if (inReply) {
+      await idle();
+      // Respondida na chamada: a entrega já está feita (done), sem nota na conversa.
+      assert.equal(await delivered(), 0, "respondida na chamada, sem entrega repetida");
+      assert.equal((await consult()).delivery, "done");
+    } else {
+      await waitFor(async () => (await delivered()) === 1, 15_000);
+    }
+    await idle();
+    assert.equal((await use("principal")).status, 200);
+  });
+
+  it("a revisão: continua já, na conta2, na mesma sessão do revisor, e as revisões não ficam pausadas", async () => {
+    assert.equal((await use("principal")).status, 200);
+    const project = projectRepo("projeto-a1-revisao");
+    setScript({ caio: call("register_expectation", { title: "revisão que troca de conta", folder: project.folder, text: EXPECTATION }) });
+    const expectation = Number(/Expectativa (\d+) registrada/.exec((await t.neoterm.chat("caio", "registra")).text)![1]);
+    const commit = project.commit("muda");
+    setScript({
+      caio: [call("request_review", { expectation, commit, base: project.base, request: "x", tested: "y" }), "caio leu o veredito"],
+      revisor: [`!dormir 1500\n!erro ${LIMIT}`, answer(verdict(commit, 1))],
+    });
+    const before = reviewerCalls().length;
+    await t.neoterm.chat("caio", "pede a revisão");
+    await waitFor(() => reviewerCalls().length > before);
+    const first = reviewerCalls().at(-1)!;
+    assert.equal(first.configDir, null, "começou na principal");
+    const session = argOf(first, "--session-id");
+    assert.equal((await use("conta2")).status, 200);
+    const review = (await t.db.select().from(reviews).where(eq(reviews.expectationNumber, expectation)))[0]!;
+    const round = async () => (await t.db.select().from(reviewRounds).where(and(eq(reviewRounds.reviewNumber, review.number), eq(reviewRounds.round, 1))))[0]!;
+    // Se as revisões ficassem pausadas até a renovação da principal, a rodada não voltaria a rodar.
+    await waitFor(async () => (await round()).status === "done" && (await round()).delivery === "done", 20_000);
+    const calls = reviewerCalls().slice(before);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.configDir, accountDir("conta2"));
+    assert.equal(argOf(calls[1]!, "--resume"), session, "a mesma sessão do revisor");
+    assert.match(calls[1]!.prompt, /^A rodada 1 desta revisão foi interrompida/);
+    assert.equal((await round()).attempts, 1, "o limite não contou como tentativa");
+    await idle();
+    assert.equal((await use("principal")).status, 200);
+  });
+});
+
 describe("o uso do plano é por conta", () => {
   it("cada turno conta para a conta em que rodou; o rodapé mostra a conta em uso e o uso dela", async () => {
     assert.equal((await use("principal")).status, 200);
@@ -294,6 +394,12 @@ describe("o uso do plano é por conta", () => {
     assert.equal((await use("principal")).status, 200);
     assert.equal((await t.neoterm.state()).planUsage?.fiveHour?.utilization, 0.9);
     assert.equal((await use("conta2")).status, 200);
+    // O account list mostra o uso de cada conta (o Claude falso informa a semana em 20%).
+    const listed = await cli(["account", "list"]);
+    assert.equal(listed.code, 0, listed.out);
+    assert.match(listed.out, /○ principal\s+plano pro · 5 h 90% · semana 20%\n/);
+    assert.match(listed.out, /● conta2\s+plano pro · 5 h 20% · semana 20% · em uso\n/);
+    assert.match(listed.out, /○ conta3\s+sem login\n/);
 
     const ui = render(h(App, { api: httpApi(t.base), cwd: CLAUDE_HOME, readClipboardImage: async () => null }));
     const frame = () => ui.lastFrame() ?? "";

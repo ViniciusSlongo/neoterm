@@ -83,7 +83,7 @@ describe("retomar depois do limite do plano", () => {
     await afterRenewal();
     await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "continuei de onde parei");
     const resumed = callsOf("ana")[before]!;
-    assert.match(resumed.prompt, /^\[O plano renovou\]\nO seu último turno nesta conversa parou no limite do plano do Claude antes de terminar\. Continue de onde parou/);
+    assert.match(resumed.prompt, /^\[Pode continuar\]\nO seu último turno nesta conversa parou no limite do plano do Claude antes de terminar\. Continue de onde parou/);
     assert.doesNotMatch(resumed.prompt, /Avisos do neoterm/, "o aviso da retomada é para a pessoa, não para o agente");
     assert.equal(sessionOf(resumed), sessionOf(failed), "a mesma sessão, onde o pedido que parou está guardado");
     await waitFor(async () => (await resumesOf("ana"))[0]?.status === "done");
@@ -114,7 +114,7 @@ describe("retomar depois do limite do plano", () => {
     assert.equal((await person).text, "respondi agora, depois da renovação");
     await waitFor(async () => (await resumesOf("hugo"))[0]?.status === "cancelled");
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.ok(!callsOf("hugo").some((call) => call.prompt.startsWith("[O plano renovou]")), "a retomada não rodou");
+    assert.ok(!callsOf("hugo").some((call) => call.prompt.startsWith("[Pode continuar]")), "a retomada não rodou");
     assert.equal((await resumesOf("hugo"))[0]?.status, "cancelled");
     setScript({});
   });
@@ -173,7 +173,7 @@ describe("retomar depois do limite do plano", () => {
     await afterRenewal();
     await waitFor(async () => (await messagesOf("duda")).at(-1)?.text === "resumo do dia");
     const resumed = callsOf("duda")[before]!;
-    assert.match(resumed.prompt, /^\[O plano renovou\]/);
+    assert.match(resumed.prompt, /^\[Pode continuar\]/);
     assert.match(resumed.system, /Esta execução só avisa: leia, verifique e informe, sem mudar nada\./);
     await t.db.delete(routines).where(eq(routines.id, routine!.id));
     setScript({});
@@ -210,7 +210,7 @@ describe("retomar depois do limite do plano", () => {
     await afterRenewal();
     await waitFor(async () => (await groupMessages("limite")).at(-1)?.text === "fabi continuou no grupo");
     const resumed = callsOf("fabi").at(-1)!;
-    assert.match(resumed.prompt, /\[O plano renovou\]\nO seu último turno neste grupo parou no limite do plano do Claude antes de terminar\. Continue de onde parou e responda no grupo\./);
+    assert.match(resumed.prompt, /\[Pode continuar\]\nO seu último turno neste grupo parou no limite do plano do Claude antes de terminar\. Continue de onde parou e responda no grupo\./);
     setScript({});
   });
 
@@ -242,7 +242,7 @@ describe("retomar depois do limite do plano", () => {
     await waitFor(async () => (await groupMessages("volta")).at(-1)?.text === "respondi no grupo");
     await waitFor(async () => (await inGroup())[0]?.status === "cancelled");
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.ok(!callsOf("iris").some((call) => call.prompt.includes("[O plano renovou]\nO seu último turno neste grupo")), "a retomada não rodou");
+    assert.ok(!callsOf("iris").some((call) => call.prompt.includes("[Pode continuar]\nO seu último turno neste grupo")), "a retomada não rodou");
     assert.equal((await inGroup())[0]?.status, "cancelled");
     setScript({});
   });

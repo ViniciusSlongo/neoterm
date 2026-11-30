@@ -1,4 +1,5 @@
 import { and, count, eq, gt, gte, inArray, ne } from "drizzle-orm";
+import { switchedSince } from "../accounts.ts";
 import { readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { errorMessage } from "../db/client.ts";
@@ -42,9 +43,9 @@ const REASON = "retomar o turno que parou no limite do plano";
 
 /** O que a retomada diz ao agente, na conversa direta e num grupo. */
 export const RESUME_PROMPT =
-  "[O plano renovou]\nO seu último turno nesta conversa parou no limite do plano do Claude antes de terminar. Continue de onde parou e diga para a pessoa o que fez. Se não faltava nada, diga só isso, numa linha.";
+  "[Pode continuar]\nO seu último turno nesta conversa parou no limite do plano do Claude antes de terminar. Continue de onde parou e diga para a pessoa o que fez. Se não faltava nada, diga só isso, numa linha.";
 export const RESUME_CALL =
-  "[O plano renovou]\nO seu último turno neste grupo parou no limite do plano do Claude antes de terminar. Continue de onde parou e responda no grupo. Se não faltava nada, diga só isso, numa linha.";
+  "[Pode continuar]\nO seu último turno neste grupo parou no limite do plano do Claude antes de terminar. Continue de onde parou e responda no grupo. Se não faltava nada, diga só isso, numa linha.";
 
 export type ResumeVerdict =
   /** Agenda a retomada e avisa na conversa. */
@@ -85,20 +86,26 @@ export class PlanLimitResumes {
   async settled(spec: TurnSpec, result: TurnSettled): Promise<void> {
     try {
       if (result.ok) await this.#clear(spec);
-      else await this.#park(spec, result.error);
+      else await this.#park(spec, result.error, result.account);
     } catch (error) {
       console.error(`retomada de ${spec.agent.slug}: ${errorMessage(error)}`);
     }
   }
 
-  /** O turno parou no limite: agenda a retomada da sessão para depois da renovação. */
-  async #park(spec: TurnSpec, error: string): Promise<void> {
+  /**
+   * O turno parou no limite: agenda a retomada da sessão para depois da renovação. Se a pessoa trocou
+   * de conta do Claude enquanto ele rodava, o limite foi da conta antiga: a retomada é para já, na conta
+   * em uso.
+   */
+  async #park(spec: TurnSpec, error: string, account?: string): Promise<void> {
     const { db, bus, now } = this.#core;
     // A consulta volta para a fila dela.
     if (spec.trigger === "agent" || spec.depth === 1) return;
     const at = now();
-    const resumeAt = planLimitRetryAt(error, at, this.#usage());
-    if (!resumeAt) return;
+    const renewal = planLimitRetryAt(error, at, this.#usage());
+    if (!renewal) return;
+    const switched = await switchedSince(account);
+    const resumeAt = switched ? at : renewal;
     const session = this.#session(spec);
     const [waiting] = await db
       .select()
@@ -137,7 +144,9 @@ export class PlanLimitResumes {
       conversationId: spec.conversationId,
       author: "system",
       agentId: spec.agentRow.id,
-      text: `O plano do Claude chegou ao limite. O neoterm retoma ${what} sozinho ${when}, depois da renovação.`,
+      text: switched
+        ? `O plano da conta ${account} chegou ao limite. A conta em uso agora é a ${switched}: o neoterm retoma ${what} nela em seguida.`
+        : `O plano do Claude chegou ao limite. O neoterm retoma ${what} sozinho ${when}, depois da renovação.`,
       meta: { notice: "plan_limit" },
     });
     bus.changed("messages", spec.scope);
