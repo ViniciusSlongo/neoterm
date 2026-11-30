@@ -66,14 +66,45 @@ if (argv[0] === "auth") {
     process.stdout.write("Successfully logged out.\n");
     process.exit(0);
   }
+  // Quem é a conta (o e-mail e a organização): identity.json na pasta dela, ou um padrão pelo nome da
+  // pasta (a principal é "principal@exemplo"). Todas na mesma organização, como as da pessoa.
+  const { basename } = await import("node:path");
+  const identityFile = joinPath(dir, "identity.json");
+  const identity = () =>
+    exists(identityFile) ? JSON.parse(readFileSync(identityFile, "utf8")) : { email: `${account ? basename(account) : "principal"}@exemplo`, orgId: "org-teste" };
   if (argv[1] === "status") {
-    process.stdout.write(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro", email: "x@y.z" } : { loggedIn: false }));
+    process.stdout.write(JSON.stringify(loggedIn ? { loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro", ...identity() } : { loggedIn: false }));
     process.exit(loggedIn ? 0 : 1);
   }
   if (argv[1] === "login") {
     if (process.env.FAKE_LOGIN_FAILS === "1") {
       process.stdout.write("Login cancelado.\n");
       process.exit(1);
+    }
+    // Como o real sem terminal (conferido em 30/11/2026): avisa, mostra o link e espera. A volta do
+    // navegador é o arquivo browser-returned na pasta da conta (com a identidade de quem entrou, se o
+    // teste quiser outra); o código chega pela entrada ("codigo-certo" serve, o resto não).
+    if (process.env.FAKE_LOGIN_WAITS === "1") {
+      mkdir(dir, { recursive: true });
+      write(joinPath(dir, "login.pid"), String(process.pid));
+      process.stdout.write("Opening browser to sign in\u2026\n");
+      process.stdout.write(`If the browser didn't open, visit:\nhttps://claude.example/oauth/authorize?z-${process.pid}\nPaste code here if prompted > `);
+      const done = (ok) => {
+        if (ok) write(flag, "1");
+        process.stdout.write(ok ? "\nLogin successful.\n" : "\nInvalid code.\n");
+        process.exit(ok ? 0 : 1);
+      };
+      const returned = joinPath(dir, "browser-returned");
+      setInterval(() => {
+        if (!exists(returned)) return;
+        const who = readFileSync(returned, "utf8").trim();
+        if (who) write(identityFile, who);
+        remove(returned, { force: true });
+        done(true);
+      }, 50);
+      const { createInterface: lines } = await import("node:readline");
+      lines({ input: process.stdin }).on("line", (line) => done(line.trim() === "codigo-certo"));
+      await new Promise(() => {});
     }
     mkdir(dir, { recursive: true });
     write(flag, "1");

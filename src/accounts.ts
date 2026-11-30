@@ -134,6 +134,37 @@ export async function accountStatus(account: Account): Promise<ProviderStatus> {
   return parseClaudeStatus(run.stdout);
 }
 
+/** Sai do login de uma conta (o item dela no Keychain sai junto). Devolve se o Claude Code respondeu bem. */
+export async function logoutAccount(account: Account): Promise<boolean> {
+  return (await capture(CLAUDE_BIN, ["auth", "logout"], accountEnv(account))).code === 0;
+}
+
+/** Quem é a conta: o e-mail e a organização dela, só para comparar. Nunca é guardado nem mostrado. */
+async function identityOf(account: Account): Promise<string | undefined> {
+  const run = await capture(CLAUDE_BIN, ["auth", "status", "--json"], accountEnv(account));
+  try {
+    const status = JSON.parse(run.stdout) as { loggedIn?: boolean; email?: string; orgId?: string };
+    if (!status.loggedIn || !status.email) return undefined;
+    return `${status.email.trim().toLowerCase()}\n${status.orgId ?? ""}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A outra conta do neoterm que é a mesma desta (o mesmo e-mail na mesma organização), ou undefined.
+ * A mesma conta não dá mais espaço: o login repetido é desfeito por quem chama.
+ */
+export async function sameAs(account: Account): Promise<string | undefined> {
+  const mine = await identityOf(account);
+  if (!mine) return undefined;
+  for (const other of await listAccounts()) {
+    if (other.name === account.name) continue;
+    if ((await identityOf(other)) === mine) return other.name;
+  }
+  return undefined;
+}
+
 /** Abre o login do Claude Code na pasta da conta, neste terminal. */
 export function loginAccount(account: Account): Promise<boolean> {
   return interactive(CLAUDE_BIN, ["auth", "login"], accountEnv(account));
@@ -149,7 +180,7 @@ export async function removeAccount(name: string, active: string): Promise<{ log
   const account = await findAccount(name);
   if (!account?.configDir) throw new AccountRefused(`não existe a conta ${name}`);
   if (account.name === active) throw new AccountRefused(`${account.name} está em uso: troque antes com neoterm account use <outra>`);
-  const loggedOut = (await capture(CLAUDE_BIN, ["auth", "logout"], accountEnv(account))).code === 0;
+  const loggedOut = await logoutAccount(account);
   await rm(account.configDir, { recursive: true, force: true });
   return { loggedOut };
 }

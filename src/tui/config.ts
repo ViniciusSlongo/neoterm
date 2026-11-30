@@ -1,5 +1,7 @@
-import { Box, Text } from "ink";
+import { Box, Text, Transform } from "ink";
 import { createElement as h, type ReactNode } from "react";
+import type { LoginView } from "../account-login.ts";
+import { dropWrapSpace } from "./markdown.ts";
 import { ACCENTS, theme } from "./theme.ts";
 
 /*
@@ -33,6 +35,40 @@ export function configRowLine(index: number, hasError: boolean): number {
   return model + 3;
 }
 
+/** As linhas de quem está entrando com uma conta: o nome, o login esperando, ou como ele terminou. */
+function addingLines(adding: NonNullable<ConfigView["adding"]>): ReactNode[] {
+  // Quando o ink quebra uma linha longa bem num espaço, a seguinte começa com ele: sem ele, alinhada.
+  const line = (key: string, color: string | undefined, ...children: ReactNode[]) =>
+    h(Box, { key, paddingLeft: 3 }, h(Transform, { transform: dropWrapSpace }, h(Text, { wrap: "wrap", ...(color ? { color } : {}) }, ...children)));
+  if (adding.naming !== null) {
+    return [line("nome", undefined, h(Text, { color: theme.muted }, "nome da conta nova: "), adding.naming, h(Text, { inverse: true }, " "), h(Text, { color: theme.muted }, "   enter abre o login · esc desiste"))];
+  }
+  const login = adding.login;
+  if (!login) return [];
+  const name = login.name;
+  switch (login.state) {
+    case "waiting":
+      return [
+        line("abri", undefined, `Abri o login do Claude no navegador para a ${name}.`),
+        line("outra", theme.amber, "Entre com a OUTRA conta. Se o navegador já estiver na principal, troque de conta nele ou use uma janela anônima."),
+        ...(login.url ? [line("link", theme.muted, "Se o navegador não abriu, abra este link: ", login.url)] : []),
+        adding.code !== null
+          ? line("codigo", undefined, h(Text, { color: theme.muted }, "código: "), adding.code, h(Text, { inverse: true }, " "), h(Text, { color: theme.muted }, "   enter manda · esc volta"))
+          : line("teclas", theme.muted, "v cola um código, se a página mostrar um · esc cancela o login"),
+      ];
+    case "connected":
+      return [line("fim", theme.green, `✓ ${name} conectada${login.plan ? ` · plano ${login.plan}` : ""}`)];
+    case "duplicate":
+      return [line("fim", theme.red, `✗ Essa é a mesma conta que a ${login.duplicateOf}: desfiz o login da ${name}. Entre com outra conta e aperte n de novo.`)];
+    case "failed":
+      return [line("fim", theme.red, `✗ O login da ${name} não terminou. Aperte n para tentar de novo.`)];
+    case "expired":
+      return [line("fim", theme.red, `✗ O login da ${name} passou de 10 min e foi cancelado. Aperte n para tentar de novo.`)];
+    case "cancelled":
+      return [line("fim", theme.muted, `login da ${name} cancelado`)];
+  }
+}
+
 export type ConfigView = {
   index: number;
   /** A cor salva. */
@@ -42,6 +78,11 @@ export type ConfigView = {
   model: string;
   /** As contas do Claude e a em uso; null enquanto carrega. */
   accounts: { names: string[]; active: string } | null;
+  /**
+   * Entrando com uma conta pela tela: o nome sendo digitado, o login (como o motor o conta) e o código
+   * sendo digitado. null fora disso.
+   */
+  adding: { naming: string | null; login: LoginView | null; code: string | null } | null;
   focused: boolean;
   error: string | null;
 };
@@ -114,15 +155,14 @@ export function renderConfig(view: ConfigView): ReactNode {
               : h(Text, { key: name, color: theme.muted }, ` ${name} `),
           ])
         : [h(Text, { key: "carregando", color: theme.muted }, "carregando…")]),
-      h(
-        Text,
-        { color: theme.muted },
-        accounts && accounts.names.length > 1 ? "   ←→ troca · os próximos turnos rodam nela" : "   para entrar com mais uma: neoterm account add <nome>",
-      ),
+      h(Text, { color: theme.muted }, accounts && accounts.names.length > 1 ? "   ←→ troca · n adiciona outra" : "   n adiciona outra conta"),
     ),
   );
+  if (view.adding) lines.push(...addingLines(view.adding));
 
-  // Prévia: as peças da interface que usam o destaque.
+  // Prévia: as peças da interface que usam o destaque. Entrando com uma conta, ela sai: o login fica no
+  // fim da tela, que rola até ele.
+  if (view.adding) return h(Box, { flexDirection: "column", flexShrink: 0, paddingTop: 1 }, ...lines.map((line, at) => h(Box, { key: at, flexShrink: 0 }, line)));
   lines.push(h(Box, { key: "t-previa", marginTop: 1 }, h(Text, { color: theme.muted, bold: true }, "PRÉVIA")));
   lines.push(
     h(

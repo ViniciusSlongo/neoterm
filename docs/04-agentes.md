@@ -121,7 +121,7 @@ skills e o mesmo histórico. Trocar muda só a conta que paga os turnos.
 
 | O quê | Como |
 | --- | --- |
-| Entrar com mais uma conta | `neoterm account add conta2`, num terminal: o login abre no navegador |
+| Entrar com mais uma conta | `n` na linha **Conta do Claude** da config (`c`), ou `neoterm account add conta2` num terminal: o login abre no navegador |
 | Trocar | `neoterm account use conta2`, ou `←→` na linha **Conta do Claude** da config (`c`) |
 | Voltar para a de sempre | `neoterm account use principal` |
 | Ver o uso de cada conta | `neoterm account list` |
@@ -136,6 +136,9 @@ skills e o mesmo histórico. Trocar muda só a conta que paga os turnos.
 - O que tinha parado no limite do plano roda de novo logo depois da troca, na conta nova. Um turno
   que ainda rodava na conta antiga e bate no limite depois da troca também roda de novo logo, na
   nova.
+- Ao entrar com uma conta, use a outra conta no navegador (se ele estiver na principal, troque nele
+  ou use uma janela anônima). Se a conta que entrou já estiver no neoterm, o login dela é desfeito e
+  o neoterm avisa: a mesma conta não dá mais espaço.
 - Com mais de uma conta, o rodapé mostra a conta em uso e o plano dela.
 - O primeiro turno de cada agente depois da troca gasta mais: o cache do Claude é por conta.
 - Cada conta extra é uma pasta do Claude Code em `~/.neoterm/accounts/<nome>/`, com o login dela no

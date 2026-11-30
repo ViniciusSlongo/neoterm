@@ -2,6 +2,7 @@ import type { Dashboard } from "../dashboard.ts";
 import type { Integrations } from "../integrations.ts";
 import type { ReviewDetail, ReviewSummary } from "../review/log.ts";
 import type { AccountView } from "../app.ts";
+import type { LoginView } from "../account-login.ts";
 import type { AgentProcess } from "../processes.ts";
 import type { AgentFields, GroupFields } from "./forms.ts";
 import { readEvents } from "../cli/client.ts";
@@ -74,6 +75,11 @@ export interface NeotermApi {
   /** As contas do Claude; e a troca da conta em uso. */
   accounts(): Promise<AccountView[]>;
   useAccount(name: string): Promise<AccountView>;
+  /** Entrar com uma conta pela tela: o login, começar, mandar o código e cancelar. */
+  loginView(): Promise<LoginView | null>;
+  startLogin(name: string): Promise<LoginView>;
+  sendLoginCode(code: string): Promise<LoginView>;
+  cancelLogin(): Promise<LoginView | null>;
   /** As revisões, da mais recente; e o detalhe de uma. */
   reviews(): Promise<ReviewSummary[]>;
   review(number: number): Promise<ReviewDetail>;
@@ -157,6 +163,10 @@ export function httpApi(base: string = DAEMON_URL): NeotermApi {
     integrations: (refresh) => call<Integrations>(`/integrations${refresh ? "?refresh=1" : ""}`),
     accounts: async () => (await call<{ accounts: AccountView[] }>("/accounts")).accounts,
     useAccount: async (name) => (await call<{ account: AccountView }>("/accounts/use", { body: { name } })).account,
+    loginView: async () => (await call<{ login: LoginView | null }>("/accounts/login")).login,
+    startLogin: async (name) => (await call<{ login: LoginView }>("/accounts/login", { body: { name } })).login,
+    sendLoginCode: async (code) => (await call<{ login: LoginView }>("/accounts/login/code", { body: { code } })).login,
+    cancelLogin: async () => (await call<{ login: LoginView | null }>("/accounts/login", { method: "DELETE" })).login,
     reviews: async () => (await call<{ reviews: ReviewSummary[] }>("/reviews")).reviews,
     review: (number) => call<ReviewDetail>(`/reviews/${number}`),
     groupDefinition: (slug) => call<GroupFields>(`/groups/${slug}/definition`),

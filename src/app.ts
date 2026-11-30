@@ -18,6 +18,7 @@ import { PlanLimitResumes } from "./routines/resume.ts";
 import { closeInterruptedWork, Scheduler } from "./routines/scheduler.ts";
 import { TurnEngine } from "./runner/turn.ts";
 import { buildDashboard } from "./dashboard.ts";
+import { AccountLogins } from "./account-login.ts";
 import { raiseAttention, resolveAttentionOf } from "./attention.ts";
 import { pushGateWorks } from "./runner/push-gate.ts";
 import { IdleWatch } from "./idle.ts";
@@ -36,6 +37,8 @@ export class Neoterm {
   readonly resumes: PlanLimitResumes;
   readonly routines: RoutineRunner;
   readonly scheduler: Scheduler;
+  /** Entrar com uma conta do Claude pela tela (src/account-login.ts). */
+  readonly logins: AccountLogins;
   readonly idle: IdleWatch;
   #mcpUrl: string | undefined;
   /** O uso do plano de cada conta do Claude, como o último turno nela informou. */
@@ -50,7 +53,7 @@ export class Neoterm {
 
   constructor(
     db: ReturnType<typeof connect>["db"],
-    options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number } = {},
+    options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number; loginLimitMs?: number } = {},
   ) {
     const bus = new EventBus();
     const now = options.now ?? (() => new Date());
@@ -91,6 +94,7 @@ export class Neoterm {
     // A cada 30 s, também a troca automática: a conta em uso no limite, e outra que renovou.
     this.scheduler = new Scheduler(this.core, this.routines, [this.consults, this.reviews, { sweep: () => this.#autoSwitch() }]);
     this.idle = new IdleWatch(this.core, options.idleMs !== undefined ? { idleMs: options.idleMs } : {});
+    this.logins = new AccountLogins(bus, options.loginLimitMs !== undefined ? { limitMs: options.loginLimitMs } : {});
     bus.subscribe((event) => {
       if (event.type === "plan_usage") this.#usage.set(event.account, event.usage);
     });
@@ -242,6 +246,7 @@ export class Neoterm {
   }
 
   stop(): void {
+    this.logins.stop();
     this.consults.stop();
     this.reviews.stop();
     this.scheduler.stop();

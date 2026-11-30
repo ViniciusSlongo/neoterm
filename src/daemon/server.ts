@@ -64,6 +64,7 @@ const SettingsPatch = z.object({
   notesPinned: z.boolean().optional(),
 });
 const UseAccount = z.object({ name: z.string().min(1) });
+const LoginCode = z.object({ code: z.string() });
 const StopProcesses = z.object({ pids: z.array(z.number().int().positive()).optional(), all: z.boolean().optional() });
 const GroupPatch = z.object({
   folder: z.string().min(1).optional(),
@@ -155,6 +156,17 @@ export function createApp(neoterm: Neoterm): Hono {
     const { name } = await body(c.req.raw, UseAccount);
     return c.json({ account: await neoterm.useAccount(name) });
   });
+  // Entrar com uma conta pela tela (src/account-login.ts): o login do Claude Code abre no navegador.
+  app.get("/accounts/login", (c) => c.json({ login: neoterm.logins.view() }));
+  app.post("/accounts/login", async (c) => {
+    const { name } = await body(c.req.raw, UseAccount);
+    return c.json({ login: await neoterm.logins.start(name) });
+  });
+  app.post("/accounts/login/code", async (c) => {
+    const { code } = await body(c.req.raw, LoginCode);
+    return c.json({ login: neoterm.logins.code(code) });
+  });
+  app.delete("/accounts/login", async (c) => c.json({ login: await neoterm.logins.cancel() }));
   app.patch("/settings", async (c) => {
     const patch = await body(c.req.raw, SettingsPatch);
     const current = await readSettings();

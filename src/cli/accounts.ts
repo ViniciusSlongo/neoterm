@@ -1,4 +1,17 @@
-import { accountStatus, activeAccount, checkName, findAccount, listAccounts, loginAccount, PRINCIPAL, prepareAccount, principal, removeAccount } from "../accounts.ts";
+import {
+  accountStatus,
+  activeAccount,
+  checkName,
+  findAccount,
+  listAccounts,
+  loginAccount,
+  logoutAccount,
+  PRINCIPAL,
+  prepareAccount,
+  principal,
+  removeAccount,
+  sameAs,
+} from "../accounts.ts";
 import type { AccountView } from "../app.ts";
 import { readSettings, writeSettings } from "../config.ts";
 import type { ProviderStatus } from "../providers.ts";
@@ -49,13 +62,24 @@ async function add(name: string): Promise<number> {
     console.error(fail("não achei o claude: instale o Claude Code"));
     return 1;
   }
+  let opened = false;
   if (status.state !== "logged-in") {
     console.log(muted(`Abrindo o login do Claude para ${account.name}. Entre com a outra conta no navegador.\n`));
     await loginAccount(account);
+    opened = true;
     status = await accountStatus(account);
   }
   if (status.state !== "logged-in") {
     console.log(`\n${fail(`${account.name} não conectou.`)} Rode ${bold(`neoterm account add ${account.name}`)} de novo para tentar outra vez.`);
+    return 1;
+  }
+  // A mesma conta de outra já no neoterm não dá mais espaço: o login desta é desfeito.
+  const duplicate = opened ? await sameAs(account) : undefined;
+  if (duplicate) {
+    await logoutAccount(account);
+    console.log(
+      `\n${fail(`Essa é a mesma conta que a ${duplicate}: desfiz o login da ${account.name}.`)} Entre com outra conta (troque de conta no navegador, ou use uma janela anônima) e rode ${bold(`neoterm account add ${account.name}`)} de novo.`,
+    );
     return 1;
   }
   console.log(`\n${ok(`${account.name} conectada${planOf(status)}`)}`);

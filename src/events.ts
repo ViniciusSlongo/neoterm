@@ -23,7 +23,7 @@ export type TurnEvent =
   | { type: "done"; messageId: string; durationMs: number }
   | { type: "error"; message: string };
 
-export type ChangeKind = "agents" | "groups" | "routines" | "attention" | "messages" | "settings" | "reviews";
+export type ChangeKind = "agents" | "groups" | "routines" | "attention" | "messages" | "settings" | "reviews" | "accounts";
 
 export type NeotermEvent =
   | { type: "turn"; scope: Scope; agent: string; event: TurnEvent }

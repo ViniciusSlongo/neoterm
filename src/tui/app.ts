@@ -14,6 +14,7 @@ import { renderDashboard } from "./dashboard.ts";
 import { renderIntegrations } from "./integrations.ts";
 import { renderReviewDetail, renderReviewList } from "./reviews.ts";
 import type { ReviewDetail, ReviewSummary } from "../review/log.ts";
+import type { LoginView } from "../account-login.ts";
 import type { Integrations } from "../integrations.ts";
 import type { Dashboard } from "../dashboard.ts";
 import * as editor from "./editor.ts";
@@ -493,6 +494,7 @@ export function App({
         }
         if (event.what === "routines") void loadRoutines();
         if (event.what === "reviews") setReviewsVersion((value) => value + 1);
+        if (event.what === "accounts") setAccountsVersion((value) => value + 1);
         // Outra janela do neoterm mudou a cor ou o modelo: lê de novo.
         if (event.what === "settings") setSettingsVersion((value) => value + 1);
         refreshStateSoon();
@@ -708,6 +710,13 @@ export function App({
   const [customHex, setCustomHex] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [accountList, setAccountList] = useState<{ names: string[]; active: string } | null>(null);
+  // Entrando com uma conta pela tela: o nome sendo digitado, o código sendo digitado, e o login como o
+  // motor o conta. A tela acompanha o login que ela começou (ou um que ainda espera, ao abrir a config).
+  const [accountNaming, setAccountNaming] = useState<string | null>(null);
+  const [loginCode, setLoginCode] = useState<string | null>(null);
+  const [login, setLogin] = useState<LoginView | null>(null);
+  const loginOwn = useRef<string | null>(null);
+  const [accountsVersion, setAccountsVersion] = useState(0);
   const loadAccounts = useCallback(() => {
     api.accounts().then(
       (list) => setAccountList({ names: list.map((account) => account.name), active: list.find((account) => account.active)?.name ?? "principal" }),
@@ -740,7 +749,31 @@ export function App({
     const at = ACCENTS.findIndex((accent) => accent.hex.toUpperCase() === savedAccent.toUpperCase());
     setConfigIndex(at >= 0 ? at : CUSTOM_ROW);
     loadAccounts();
+    setAccountNaming(null);
+    setLoginCode(null);
+    setLogin(null);
+    loginOwn.current = null;
+    api.loginView().then(
+      (view) => {
+        if (view?.state !== "waiting") return;
+        loginOwn.current = view.name;
+        setLogin(view);
+      },
+      () => {},
+    );
   }, [isConfig]);
+  // O motor avisou que uma conta mudou (um login andou, terminou, ou a conta em uso trocou).
+  useEffect(() => {
+    if (!isConfig || accountsVersion === 0) return;
+    loadAccounts();
+    if (!loginOwn.current) return;
+    api.loginView().then(
+      (view) => {
+        if (view && view.name === loginOwn.current) setLogin(view);
+      },
+      () => {},
+    );
+  }, [accountsVersion]);
   const saveConfig = (patch: { accent?: string; defaultModel?: string }) =>
     api.saveSettings(patch).then(
       (settings) => {
@@ -753,6 +786,53 @@ export function App({
     );
 
   const handleConfig = (input: string, key: InkKey) => {
+    // Digitando o nome da conta nova.
+    if (accountNaming !== null) {
+      if (key.escape) return setAccountNaming(null);
+      if (key.return) {
+        const name = accountNaming.trim();
+        setAccountNaming(null);
+        if (!name) return;
+        loginOwn.current = name;
+        setConfigError(null);
+        return void api.startLogin(name).then(
+          (view) => setLogin(view),
+          (error: Error) => {
+            loginOwn.current = null;
+            setConfigError(error.message);
+          },
+        );
+      }
+      if (key.backspace || key.delete) return setAccountNaming((value) => (value ? value.slice(0, -1) : value));
+      if (input && !key.ctrl && !key.meta) return setAccountNaming((value) => `${value ?? ""}${input}`.slice(0, 40));
+      return;
+    }
+    // O login esperando o navegador: v cola um código, esc cancela.
+    if (login?.state === "waiting") {
+      if (loginCode !== null) {
+        if (key.escape) return setLoginCode(null);
+        if (key.return) {
+          const code = loginCode.trim();
+          setLoginCode(null);
+          if (!code) return;
+          return void api.sendLoginCode(code).then(
+            (view) => setLogin(view),
+            (error: Error) => setConfigError(error.message),
+          );
+        }
+        if (key.backspace || key.delete) return setLoginCode((value) => (value ? value.slice(0, -1) : value));
+        if (input && !key.ctrl && !key.meta) return setLoginCode((value) => `${value ?? ""}${input}`);
+        return;
+      }
+      if (key.escape) {
+        return void api.cancelLogin().then(
+          (view) => setLogin(view),
+          (error: Error) => setConfigError(error.message),
+        );
+      }
+      if (input === "v") return setLoginCode("");
+      return;
+    }
     if (customHex !== null) {
       if (key.escape) return setCustomHex(null);
       if (key.return) {
@@ -780,6 +860,11 @@ export function App({
         },
         (error: Error) => setConfigError(error.message),
       );
+    }
+    if (configIndex === ACCOUNT_ROW && input === "n") {
+      setLogin(null);
+      setConfigError(null);
+      return setAccountNaming("");
     }
     if (configIndex === MODEL_ROW && (key.leftArrow || key.rightArrow)) {
       const at = Math.max(MODEL_OPTIONS.findIndex((option) => option.value === defaultModel), 0);
@@ -2047,7 +2132,16 @@ export function App({
     );
   } else if (isPage) {
     const content = isConfig
-      ? renderConfig({ index: configIndex, saved: savedAccent, typing: customHex, model: defaultModel, accounts: accountList, focused: focus === "main", error: configError })
+      ? renderConfig({
+          index: configIndex,
+          saved: savedAccent,
+          typing: customHex,
+          model: defaultModel,
+          accounts: accountList,
+          adding: accountNaming !== null || login ? { naming: accountNaming, login, code: loginCode } : null,
+          focused: focus === "main",
+          error: configError,
+        })
       : isReviews
       ? reviewOpen !== null
         ? reviewData
@@ -2070,7 +2164,9 @@ export function App({
         overflow: "hidden",
         // Na config, ↑↓ escolhem a opção: a tela rola o bastante para a escolhida aparecer.
         contentOffsetY: isConfig
-          ? Math.min(Math.max(configRowLine(configIndex, Boolean(configError)) + 2 - viewport.height, 0), maxScroll)
+          ? accountNaming !== null || login
+            ? maxScroll
+            : Math.min(Math.max(configRowLine(configIndex, Boolean(configError)) + 2 - viewport.height, 0), maxScroll)
           : Math.min(pageTop, maxScroll),
       },
       h(Box, { ref: contentRef, flexDirection: "column", flexShrink: 0 }, content),
@@ -2241,7 +2337,20 @@ export function App({
   } else if (mode === "help") hints = "↑↓ ou roda do mouse rolam · esc volta";
   else if (focus === "notes") hints = `ctrl+t tarefa · ctrl+p ${notesPinned ? "solta" : "fixa ao lado"} · ctrl+n conversa · esc ${notesPinned ? "volta" : "fecha"}`;
   else if (focus === "sidebar") hints = "↑↓ enter abre · e edita · n agente · g grupo · ? ajuda";
-  else if (isConfig) hints = customHex !== null ? "digite #RRGGBB · enter aplica · esc desiste" : "↑↓ prévia da cor · enter salva · ←→ modelo e conta · esc lateral";
+  else if (isConfig) {
+    hints =
+      accountNaming !== null
+        ? "digite o nome · enter abre o login · esc desiste"
+        : login?.state === "waiting"
+          ? loginCode !== null
+            ? "cole o código · enter manda · esc volta"
+            : "v cola um código · esc cancela o login"
+          : customHex !== null
+            ? "digite #RRGGBB · enter aplica · esc desiste"
+            : configIndex === ACCOUNT_ROW
+              ? "←→ troca de conta · n adiciona outra · esc lateral"
+              : "↑↓ prévia da cor · enter salva · ←→ modelo e conta · esc lateral";
+  }
   else if (isIntegrations) hints = "r verifica de novo · j/k rolam · esc lateral";
   else if (isReviews) hints = reviewOpen !== null ? "↑↓ ou j/k rolam · esc volta à lista" : "↑↓ escolhe · enter abre · esc lateral";
   else if (isDashboard) hints = "j/k rolam · esc lateral";
