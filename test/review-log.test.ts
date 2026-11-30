@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, it, mock } from "node:test";
+import { Box } from "ink";
 import { render } from "ink-testing-library";
 import { createElement as h } from "react";
 import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
@@ -12,6 +13,7 @@ const { ensureAgentRow, mainConversation } = await import("../src/store/conversa
 const { getGroup } = await import("../src/groups/store.ts");
 const { readVerdict } = await import("../src/review/verdict.ts");
 const { App } = await import("../src/tui/app.ts");
+const { renderReviewDetail } = await import("../src/tui/reviews.ts");
 const { httpApi } = await import("../src/tui/api.ts");
 const { and, asc, eq, isNull } = await import("drizzle-orm");
 
@@ -664,6 +666,55 @@ describe("a tela de revisões", () => {
     } finally {
       unmount();
     }
+  });
+});
+
+describe("o detalhe com o texto de verdade", () => {
+  // O E1 da expectativa 1 e a evidência dele, como o motor publicado os devolve (GET /reviews/1, em
+  // 30/11/2026). Numa janela de 100 colunas, o detalhe tem 64 de largura (a da tela, menos a lateral).
+  const E1 = [
+    "Cada achado vira um registro por revisão, pelo id que o revisor deu:",
+    "- a rodada 1 termina com A1 (bloqueia, ângulo bugs, regra hw.testes.x, local app.ts:1) e A2 (sugestão, testes): dois registros abertos, vistos na rodada 1, com nível, ângulo, regra, local, achado, evidência e sugestão;",
+    '- a rodada 2 traz A2 de novo, A1 em "anteriores" como resolvido e um A3 novo: A1 fica resolvido na rodada 2; A2 continua um registro só, aberto, visto até a rodada 2; A3 abre na rodada 2;',
+    '- a rodada 3 aprova sem A2 e sem A3, com A3 em "anteriores" como resolvido: A3 fica resolvido na rodada 3, e A2, não repetido na rodada 3;',
+    "- uma rodada que termina sem veredito não muda nenhum registro.",
+  ].join("\n");
+  const EVIDENCE =
+    "test/review-log.test.ts 'o registro dos achados' (rodadas 1-3, sem veredito) passa; findingStatements em src/review/findings.ts lido: upsert pelo id, resolvido via anteriores, dropped pelo notInArray; suíte 339/339";
+
+  it("a marca e o id não encolhem, e nenhuma linha quebrada do item ou da evidência ganha um espaço a mais", () => {
+    const detail = {
+      number: 1,
+      expectation: 1,
+      title: "Parte 4 da ferramenta de revisão: log, tela e achados consultáveis",
+      agent: "neoterm-leaders",
+      folder: "/x/neoterm",
+      round: 1,
+      state: "approved" as const,
+      blockers: 0,
+      at: new Date().toISOString(),
+      version: 1,
+      verdictRound: 1,
+      items: [
+        { id: "E1", expected: E1, pending: false, result: "atendido", evidence: EVIDENCE },
+        { id: "E2", expected: "Um item curto.", pending: false, result: "atendido", evidence: "ok" },
+      ],
+      rounds: [],
+      findings: [],
+    };
+    const ui = render(h(Box, { width: 64 }, renderReviewDetail(detail, { width: 64, timeZone: "America/Sao_Paulo", now: new Date() })));
+    const lines = (ui.lastFrame() ?? "").split("\n");
+    ui.unmount();
+    const screen = lines.join("\n");
+    const first = lines.findIndex((line) => line.includes("E1"));
+    assert.match(lines[first] ?? "", /^ ✓ E1 Cada achado vira/, `o espaço depois do id:\n${screen}`);
+    const column = lines[first]!.indexOf("Cada achado");
+    const last = lines.findIndex((line) => line.includes("✓ E2 Um item curto."));
+    const block = lines.slice(first + 1, last);
+    assert.ok(block.length >= 12, `o E1 e a evidência ocupam várias linhas:\n${screen}`);
+    for (const line of block) assert.equal(line.length - line.trimStart().length, column, `alinhada sob o texto, sem espaço a mais:\n${line}\n---\n${screen}`);
+    assert.ok(block.some((line) => line.trim().startsWith("- uma rodada que termina sem veredito")));
+    assert.ok(block.some((line) => line.trim().startsWith("test/review-log.test.ts 'o registro dos achados'")));
   });
 });
 

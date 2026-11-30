@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { Box, Text } from "ink";
+import { Box, Text, Transform } from "ink";
 import { createElement as h, type ReactNode } from "react";
 import type { ReviewDetail, ReviewSummary, RoundState } from "../review/log.ts";
 import { describeWhen } from "../routines/schedule.ts";
+import { dropWrapSpace } from "./markdown.ts";
 import { theme } from "./theme.ts";
 
 /*
@@ -106,14 +107,19 @@ export function renderReviewDetail(detail: ReviewDetail, options: { width: numbe
       h(
         Box,
         { key: `i-${item.id}`, flexDirection: "row" },
-        // A marca e o id num texto só: em dois textos lado a lado, com o texto do item longo, o espaço
-        // entre eles se perdia (" ✗E1  ").
-        h(Text, null, h(Text, { color: result?.color ?? theme.muted }, ` ${result?.glyph ?? "—"} `), h(Text, { bold: true }, `${item.id} `)),
+        // A marca e o id num texto só, que não encolhe: com um texto longo ao lado, o flex tirava uma
+        // coluna deles, e o espaço depois do id sumia ("✓ E1Cada").
+        h(
+          Box,
+          { flexShrink: 0 },
+          h(Text, null, h(Text, { color: result?.color ?? theme.muted }, ` ${result?.glyph ?? "—"} `), h(Text, { bold: true }, `${item.id} `)),
+        ),
+        // Quando o ink quebra uma linha bem num espaço, a seguinte começa com ele: sem ele, fica alinhada.
         h(
           Box,
           { flexDirection: "column", flexGrow: 1, flexShrink: 1 },
-          h(Text, { wrap: "wrap" }, item.expected, item.pending ? h(Text, { color: theme.muted }, " (pendente)") : ""),
-          item.evidence ? h(Text, { color: theme.muted, wrap: "wrap" }, item.evidence) : null,
+          h(Transform, { transform: dropWrapSpace }, h(Text, { wrap: "wrap" }, item.expected, item.pending ? h(Text, { color: theme.muted }, " (pendente)") : "")),
+          item.evidence ? h(Transform, { transform: dropWrapSpace }, h(Text, { color: theme.muted, wrap: "wrap" }, item.evidence)) : null,
         ),
       ),
     );
