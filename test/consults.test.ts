@@ -265,6 +265,29 @@ describe("a fila das consultas", () => {
     setScript({});
   });
 
+  it("a que já começou a rodar não vence: passadas 24 h, ela segue até a resposta, que é entregue", async () => {
+    await makeAgent("mara", {});
+    await makeAgent("nilo", {});
+    // O nilo demora mais que a espera da chamada (2,5 s): a pergunta segue rodando depois que ela volta.
+    setScript({ nilo: "!dormir 4000\nresposta demorada", mara: [ask("nilo", "vai demorar?"), "mara leu"] });
+    await t.neoterm.chat("mara", "pergunta ao nilo");
+    assert.equal((await consultOf("vai demorar?"))?.status, "running");
+    offsetMs = 25 * HOURS;
+    try {
+      await t.neoterm.consults.sweep();
+    } finally {
+      offsetMs = 0;
+    }
+    const during = await consultOf("vai demorar?");
+    assert.deepEqual([during?.status, during?.delivery], ["running", "none"], "a varredura não a tocou");
+    await waitFor(async () => (await messagesOf("mara")).at(-1)?.text === "mara leu", 15_000);
+    const done = await consultOf("vai demorar?");
+    assert.deepEqual([done?.status, done?.delivery], ["answered", "done"]);
+    const note = (await messagesOf("mara")).find((message) => message.meta.delivery && message.text.includes("vai demorar?"))!;
+    assert.equal(note.text, "mara perguntou a nilo: vai demorar?\n\nnilo respondeu:\n\nresposta demorada");
+    setScript({});
+  });
+
   it("consultado excluído enquanto a pergunta espera: quem perguntou recebe a falha", async () => {
     await makeAgent("zeca", {});
     setScript({ zeca: `!erro ${LIMIT}`, bia: [ask("zeca", "ainda está aí?"), "bia soube"] });

@@ -34,7 +34,7 @@
 // Cada chamada é registrada em $FAKE_CLAUDE_STATE/calls.jsonl. Se a entrada fecha com ele ainda
 // trabalhando, isso vai para closed-early.jsonl: no Claude Code de verdade, o neoterm mataria o
 // processo 15 s depois, no meio do trabalho.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -146,7 +146,12 @@ function scripted() {
   if (typeof entry === "string") return entry;
   const counterFile = join(state, `counter-${agent}.txt`);
   const used = existsSync(counterFile) ? Number(readFileSync(counterFile, "utf8")) : 0;
-  writeFileSync(counterFile, String(used + 1));
+  // Escreve num temporário e renomeia: outro processo do mesmo agente que leia ao mesmo tempo (dois
+  // revisores de uma vez) vê o número velho ou o novo, nunca o arquivo pela metade, que daria 0 e a
+  // primeira resposta de novo. Dois processos ao mesmo tempo ainda podem pegar a mesma resposta.
+  const temporary = `${counterFile}.${process.pid}.tmp`;
+  writeFileSync(temporary, String(used + 1));
+  renameSync(temporary, counterFile);
   return entry[used] ?? "(sem mais respostas no roteiro)";
 }
 
