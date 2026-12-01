@@ -1,13 +1,14 @@
 import { Box, Text, Transform } from "ink";
 import { createElement as h, type ReactNode } from "react";
 import type { LoginView } from "../account-login.ts";
+import { EFFORT_OPTIONS } from "./forms.ts";
 import { dropWrapSpace } from "./markdown.ts";
 import { ACCENTS, theme } from "./theme.ts";
 
 /*
  * A tela de configuração: a cor de destaque da interface (com prévia ao passar por cada uma), o
- * modelo padrão dos agentes e a conta do Claude em uso. Uma linha por opção: as cores prontas, uma
- * personalizada, o modelo e a conta.
+ * modelo e o esforço padrão dos agentes e a conta do Claude em uso. Uma linha por opção: as cores
+ * prontas, uma personalizada, o modelo, o esforço e a conta.
  */
 
 export const MODEL_OPTIONS = [
@@ -16,11 +17,12 @@ export const MODEL_OPTIONS = [
   { value: "claude-haiku-5-5", label: "haiku" },
 ];
 
-/** As linhas da tela, na ordem: cada cor pronta, a personalizada, o modelo e a conta. */
-export const CONFIG_ROWS = ACCENTS.length + 3;
+/** As linhas da tela, na ordem: cada cor pronta, a personalizada, o modelo, o esforço e a conta. */
+export const CONFIG_ROWS = ACCENTS.length + 4;
 export const CUSTOM_ROW = ACCENTS.length;
 export const MODEL_ROW = ACCENTS.length + 1;
-export const ACCOUNT_ROW = ACCENTS.length + 2;
+export const EFFORT_ROW = ACCENTS.length + 2;
+export const ACCOUNT_ROW = ACCENTS.length + 3;
 
 /**
  * A linha da tela em que fica cada opção (a primeira é a 0), para a tela rolar até a escolhida num
@@ -32,7 +34,8 @@ export function configRowLine(index: number, hasError: boolean): number {
   if (index <= CUSTOM_ROW) return 2 + index;
   const model = custom + (hasError ? 1 : 0) + 3;
   if (index === MODEL_ROW) return model;
-  return model + 3;
+  if (index === EFFORT_ROW) return model + 3;
+  return model + 6;
 }
 
 /** As linhas de quem está entrando com uma conta: o nome, o login esperando, ou como ele terminou. */
@@ -76,6 +79,8 @@ export type ConfigView = {
   /** Digitando uma cor personalizada: o que já foi digitado. */
   typing: string | null;
   model: string;
+  /** O esforço padrão dos agentes; "" é o do Claude Code. */
+  effort: string;
   /** As contas do Claude e a em uso; null enquanto carrega. */
   accounts: { names: string[]; active: string } | null;
   /**
@@ -138,6 +143,21 @@ export function renderConfig(view: ConfigView): ReactNode {
           : h(Text, { key: option.value, color: theme.muted }, ` ${option.label} `),
       ]),
       h(Text, { color: theme.muted }, "   ←→ troca · vale para agentes sem modelo no AGENT.md"),
+    ),
+  );
+
+  lines.push(h(Box, { key: "t-esforco", marginTop: 1 }, h(Text, { color: theme.muted, bold: true }, "ESFORÇO PADRÃO DOS AGENTES")));
+  lines.push(
+    row(
+      EFFORT_ROW,
+      " ",
+      ...EFFORT_OPTIONS.flatMap((option, position) => [
+        position > 0 ? "  " : "",
+        option.value === view.effort
+          ? h(Text, { key: option.value || "padrao", backgroundColor: theme.accent, color: theme.onAccent, bold: true }, ` ${option.label} `)
+          : h(Text, { key: option.value || "padrao", color: theme.muted }, ` ${option.label} `),
+      ]),
+      h(Text, { color: theme.muted }, "   ←→ troca · vale para agentes sem esforço no AGENT.md"),
     ),
   );
 

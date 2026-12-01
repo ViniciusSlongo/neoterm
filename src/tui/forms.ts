@@ -13,7 +13,7 @@ const MODELS = [
   { value: "claude-haiku-5-5", label: "haiku" },
 ];
 
-/** O esforço de raciocínio do agente, com nomes em português. "" é o padrão do Claude Code. */
+/** O esforço de raciocínio, com nomes em português. "" é o padrão: o da config, ou o do Claude Code. */
 export const EFFORT_OPTIONS = [
   { value: "", label: "padrão" },
   { value: "low", label: "baixo" },

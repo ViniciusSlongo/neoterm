@@ -28,8 +28,17 @@ export const ACCOUNTS_DIR = join(NEOTERM_HOME, "accounts");
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
+/** Os níveis de esforço de raciocínio do Claude Code (o --effort), do agente ou o padrão dos agentes. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
 const Settings = z.object({
   defaultModel: z.string().min(1).default(DEFAULT_MODEL),
+  /**
+   * O esforço dos agentes que não têm um no AGENT.md (a tela de config). Sem isto, o turno roda sem
+   * --effort: o padrão do Claude Code.
+   */
+  defaultEffort: z.enum(EFFORTS).optional(),
   timezone: z
     .string()
     .min(1)

@@ -430,9 +430,10 @@ describe("o uso do plano é por conta", () => {
       await seen("AGENTES");
       await press("\x1b");
       await press("c");
-      await seen("CONTA DO CLAUDE");
-      // Numa janela baixa, a linha da conta fica abaixo da dobra: descendo até ela, a tela rola.
+      await seen("COR DE DESTAQUE");
+      // Numa janela baixa, a seção da conta fica abaixo da dobra: descendo até ela, a tela rola.
       for (let step = 0; step < 20; step++) await press("\x1b[B");
+      await seen("CONTA DO CLAUDE");
       await waitFor(() => /▌ +principal +conta2 +conta3 +←→ troca/.test(frame())).catch(() => assert.fail(`a linha da conta:\n${frame()}`));
       await press("\x1b[D");
       await seen("conta do Claude: principal");

@@ -30,7 +30,7 @@ Também dá para escrever o comando inteiro, com `:` ou `/` na frente.
 | `:dashboard` | `:dash` | painel |
 | `:reviews` | `:revisoes`, `:revisões` | revisões |
 | `:mcp` | | integrações |
-| `:config` | `:settings` | cor e modelo padrão |
+| `:config` | `:settings` | cor, modelo e esforço padrão |
 
 ## Conversa
 

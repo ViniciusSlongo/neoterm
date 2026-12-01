@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseDocument, parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { AGENTS_DIR, exists, isMissingFile, writeFileAtomic } from "../config.ts";
+import { AGENTS_DIR, EFFORTS, type Effort, exists, isMissingFile, writeFileAtomic } from "../config.ts";
 
 /*
  * Quem um agente é mora num arquivo que a pessoa pode abrir no editor: ~/.neoterm/agents/<slug>/AGENT.md.
@@ -25,9 +25,8 @@ export const REVIEWER_NAME = /^revisor-(\d+)$/;
 // Uma pasta é só o caminho. Aceita também `{ path: … }`, o formato de antes.
 const Folder = z.union([z.string().min(1), z.object({ path: z.string().min(1) }).transform((folder) => folder.path)]);
 
-/** O esforço de raciocínio do agente (o --effort do Claude Code). Sem isto, o padrão do Claude Code. */
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = (typeof EFFORTS)[number];
+/** O esforço de raciocínio do agente (o --effort do Claude Code). Sem isto, o padrão da config (src/config.ts). */
+export { EFFORTS, type Effort };
 
 const Frontmatter = z.object({
   name: z.string().min(1),

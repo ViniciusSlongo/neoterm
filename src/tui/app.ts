@@ -9,7 +9,7 @@ import { describeCron, describeWhen } from "../routines/schedule.ts";
 import type { NeotermState } from "../state.ts";
 import type { NeotermApi, RoutineItem, RunItem, ViewMessage, ViewScope } from "./api.ts";
 import { type FormState, formKey, renderForm, setFieldValue, valuesOf } from "./form.ts";
-import { editAgentForm, editGroupForm, newAgentForm, newGroupForm, newRoutineForm } from "./forms.ts";
+import { EFFORT_OPTIONS, editAgentForm, editGroupForm, newAgentForm, newGroupForm, newRoutineForm } from "./forms.ts";
 import { renderDashboard } from "./dashboard.ts";
 import { renderIntegrations } from "./integrations.ts";
 import { renderReviewDetail, renderReviewList } from "./reviews.ts";
@@ -28,7 +28,7 @@ import { absolutePath } from "../config.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { type Command, EFFORT_LABEL, matchCommands, parseCommand, parseEffortCommand, parseViewCommand } from "./commands.ts";
 import { renderHelp } from "./help.ts";
-import { ACCOUNT_ROW, CONFIG_ROWS, CUSTOM_ROW, configRowLine, MODEL_OPTIONS, MODEL_ROW, renderConfig } from "./config.ts";
+import { ACCOUNT_ROW, CONFIG_ROWS, CUSTOM_ROW, configRowLine, EFFORT_ROW, MODEL_OPTIONS, MODEL_ROW, renderConfig } from "./config.ts";
 import { ACCENTS, DEFAULT_ACCENT, isHexColor, setAccent } from "./theme.ts";
 import { type ProcessView, renderProcesses } from "./processes.ts";
 import { bytes, clockOrDay } from "./format.ts";
@@ -701,11 +701,13 @@ export function App({
     }
   };
 
-  // ---------- configuração: cor e modelo padrão ----------
+  // ---------- configuração: cor, modelo e esforço padrão ----------
   const [savedAccent, setSavedAccent] = useState(DEFAULT_ACCENT);
   // As notas fixadas ficam abertas ao lado da conversa e acompanham o agente aberto.
   const [notesPinned, setNotesPinned] = useState(false);
   const [defaultModel, setDefaultModel] = useState("claude-opus-5-5");
+  // O esforço padrão dos agentes; "" é o do Claude Code.
+  const [defaultEffort, setDefaultEffort] = useState("");
   const [configIndex, setConfigIndex] = useState(0);
   const [customHex, setCustomHex] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -736,6 +738,7 @@ export function App({
       (settings) => {
         setSavedAccent(settings.accent ?? DEFAULT_ACCENT);
         setDefaultModel(settings.defaultModel);
+        setDefaultEffort(settings.defaultEffort ?? "");
         setNotesPinned(Boolean(settings.notesPinned));
       },
       () => {},
@@ -774,13 +777,19 @@ export function App({
       () => {},
     );
   }, [accountsVersion]);
-  const saveConfig = (patch: { accent?: string; defaultModel?: string }) =>
+  const saveConfig = (patch: { accent?: string; defaultModel?: string; defaultEffort?: string | null }) =>
     api.saveSettings(patch).then(
       (settings) => {
         setSavedAccent(settings.accent ?? DEFAULT_ACCENT);
         setDefaultModel(settings.defaultModel);
+        setDefaultEffort(settings.defaultEffort ?? "");
         setConfigError(null);
-        say(patch.accent ? `cor salva: ${patch.accent}` : `modelo padrão: ${settings.defaultModel.replace(/^claude-|-\d.*$/g, "")}`);
+        if (patch.accent) return say(`cor salva: ${patch.accent}`);
+        if (patch.defaultEffort !== undefined) {
+          const label = EFFORT_OPTIONS.find((option) => option.value && option.value === settings.defaultEffort)?.label;
+          return say(`esforço padrão: ${label ?? "o do Claude Code"}`);
+        }
+        say(`modelo padrão: ${settings.defaultModel.replace(/^claude-|-\d.*$/g, "")}`);
       },
       (error: Error) => setConfigError(error.message),
     );
@@ -870,6 +879,12 @@ export function App({
       const at = Math.max(MODEL_OPTIONS.findIndex((option) => option.value === defaultModel), 0);
       const next = MODEL_OPTIONS[(at + (key.rightArrow ? 1 : -1) + MODEL_OPTIONS.length) % MODEL_OPTIONS.length]!;
       return void saveConfig({ defaultModel: next.value });
+    }
+    if (configIndex === EFFORT_ROW && (key.leftArrow || key.rightArrow)) {
+      const at = Math.max(EFFORT_OPTIONS.findIndex((option) => option.value === defaultEffort), 0);
+      const next = EFFORT_OPTIONS[(at + (key.rightArrow ? 1 : -1) + EFFORT_OPTIONS.length) % EFFORT_OPTIONS.length]!;
+      // "padrão" tira o campo: o turno roda sem --effort.
+      return void saveConfig({ defaultEffort: next.value || null });
     }
     if (key.return || input === " ") {
       if (configIndex < ACCENTS.length) return void saveConfig({ accent: ACCENTS[configIndex]!.hex });
@@ -2137,6 +2152,7 @@ export function App({
           saved: savedAccent,
           typing: customHex,
           model: defaultModel,
+          effort: defaultEffort,
           accounts: accountList,
           adding: accountNaming !== null || login ? { naming: accountNaming, login, code: loginCode } : null,
           focused: focus === "main",
@@ -2349,7 +2365,7 @@ export function App({
             ? "digite #RRGGBB · enter aplica · esc desiste"
             : configIndex === ACCOUNT_ROW
               ? "←→ troca de conta · n adiciona outra · esc lateral"
-              : "↑↓ prévia da cor · enter salva · ←→ modelo e conta · esc lateral";
+              : "↑↓ prévia da cor · enter salva · ←→ modelo, esforço e conta · esc lateral";
   }
   else if (isIntegrations) hints = "r verifica de novo · j/k rolam · esc lateral";
   else if (isReviews) hints = reviewOpen !== null ? "↑↓ ou j/k rolam · esc volta à lista" : "↑↓ escolhe · enter abre · esc lateral";

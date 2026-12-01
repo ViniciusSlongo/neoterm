@@ -270,8 +270,10 @@ describe("entrar com uma conta pela tela: a tela", () => {
       await shows("AGENTES");
       await press("\x1b");
       await press("c");
-      await shows("CONTA DO CLAUDE");
+      await shows("COR DE DESTAQUE");
+      // Numa janela baixa, a seção da conta fica abaixo da dobra: descendo até ela, a tela rola.
       for (let step = 0; step < 20; step++) await press("\x1b[B");
+      await shows("CONTA DO CLAUDE");
       await shows("←→ troca de conta · n adiciona outra · esc lateral");
       // Um nome inválido: o motivo aparece.
       await press("n");

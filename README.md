@@ -47,7 +47,7 @@ neoterm
 | Processos e memória | `:processes` |
 | Painel | `d` |
 | Integrações (MCP) | `i` |
-| Cor e modelo padrão | `c` |
+| Cor, modelo e esforço padrão | `c` |
 | Tudo pelo terminal | `neoterm ask analista "…"` |
 
 ## Documentação

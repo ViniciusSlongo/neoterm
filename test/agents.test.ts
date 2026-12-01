@@ -315,4 +315,71 @@ describe("o nome dos revisores", () => {
   });
 });
 
+describe("o esforço padrão dos agentes (config)", () => {
+  type Settings = { defaultEffort?: string; error?: string };
+  const config = () => JSON.parse(readFileSync(join(HOME, "config.json"), "utf8")) as Record<string, unknown>;
+  const effortOf = (agent: string) => argOf(lastCall(agent), "--effort");
+
+  it("o agente sem esforço no AGENT.md roda com o padrão da config; o que tem segue com o dele; sem padrão, sem --effort", async () => {
+    await makeAgent("pensa", { name: "Pensa" });
+    await makeAgent("decide", { name: "Decide" });
+    assert.equal((await t.api("/agents/decide", { method: "PATCH", body: { effort: "low" } })).status, 200);
+    try {
+      // Como hoje: sem padrão, o turno roda sem --effort (o padrão do Claude Code).
+      await t.neoterm.chat("pensa", "oi");
+      assert.equal(lastCall("Pensa").args.includes("--effort"), false);
+      const saved = await t.api<Settings>("/settings", { method: "PATCH", body: { defaultEffort: "high" } });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.body.defaultEffort, "high");
+      assert.equal(config().defaultEffort, "high");
+      // A partir do próximo turno.
+      await t.neoterm.chat("pensa", "de novo");
+      assert.equal(effortOf("Pensa"), "high");
+      await t.neoterm.chat("decide", "oi");
+      assert.equal(effortOf("Decide"), "low", "o do AGENT.md vence o padrão");
+      // Num grupo também: o turno do agente é o mesmo.
+      const folder = makeFolder("grupo-esforco");
+      assert.equal((await t.api("/groups", { body: { slug: "pensam", folder, members: ["pensa", "decide"], coordinator: "pensa", objective: "Pensar" } })).status, 201);
+      const calls = fakeCalls().length;
+      assert.equal((await t.api("/groups/pensam/messages", { body: { text: "@decide e @pensa, opinem" } })).status, 202);
+      await waitFor(() => {
+        const group = fakeCalls().slice(calls);
+        return group.some((call) => call.agent === "Pensa") && group.some((call) => call.agent === "Decide");
+      }, 20_000);
+      await waitFor(async () => !(await t.neoterm.state()).groups.find((group) => group.slug === "pensam")?.busy, 20_000);
+      const inGroup = fakeCalls().slice(calls);
+      assert.equal(argOf(inGroup.find((call) => call.agent === "Pensa")!, "--effort"), "high");
+      assert.equal(argOf(inGroup.find((call) => call.agent === "Decide")!, "--effort"), "low");
+      // De volta ao padrão do Claude Code: o campo sai da config, e o turno roda sem --effort.
+      const cleared = await t.api<Settings>("/settings", { method: "PATCH", body: { defaultEffort: null } });
+      assert.equal(cleared.status, 200);
+      assert.equal(cleared.body.defaultEffort, undefined);
+      assert.equal("defaultEffort" in config(), false);
+      await t.neoterm.chat("pensa", "e agora");
+      assert.equal(lastCall("Pensa").args.includes("--effort"), false);
+    } finally {
+      await t.api("/settings", { method: "PATCH", body: { defaultEffort: null } });
+    }
+  });
+
+  it("a config aceita só os níveis do Claude Code; outro valor é recusado sem mudar nada", async () => {
+    try {
+      for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+        const saved = await t.api<Settings>("/settings", { method: "PATCH", body: { defaultEffort: level } });
+        assert.equal(saved.status, 200, level);
+        assert.equal(saved.body.defaultEffort, level);
+      }
+      for (const wrong of ["enorme", "", "HIGH", 3]) {
+        const refused = await t.api<Settings>("/settings", { method: "PATCH", body: { defaultEffort: wrong } });
+        assert.equal(refused.status, 400, String(wrong));
+        assert.equal(refused.body.error, "defaultEffort: use um destes: low, medium, high, xhigh, max");
+      }
+      assert.equal((await t.api<Settings>("/settings")).body.defaultEffort, "max", "não mudou");
+      assert.equal(config().defaultEffort, "max");
+    } finally {
+      await t.api("/settings", { method: "PATCH", body: { defaultEffort: null } });
+    }
+  });
+});
+
 await waitFor(() => true);

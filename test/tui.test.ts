@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import chalk from "chalk";
 import { render } from "ink-testing-library";
 import { createElement as h } from "react";
 import { fakeCalls, HOME, makeAgent, makeFolder, ROOT, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
@@ -12,6 +13,7 @@ const { httpApi } = await import("../src/tui/api.ts");
 const { cronFromValues } = await import("../src/tui/forms.ts");
 const { formKey } = await import("../src/tui/form.ts");
 const { newRoutineForm } = await import("../src/tui/forms.ts");
+const { theme } = await import("../src/tui/theme.ts");
 const { messages } = await import("../src/db/schema.ts");
 const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 
@@ -530,7 +532,47 @@ describe("a interface", () => {
     await press(KEY.left);
     await seen("modelo padrão: sonnet");
     assert.equal((await t.api<{ defaultModel: string }>("/settings")).body.defaultModel, "claude-sonnet-5-5");
-    await t.api("/settings", { method: "PATCH", body: { accent: null, defaultModel: "claude-haiku-5-5" } });
+    // Esforço padrão com ←→, logo abaixo (começa em "padrão", o do Claude Code: → vai para baixo, ← volta,
+    // e ← de novo dá a volta até máximo).
+    const effort = async () => (await t.api<{ defaultEffort?: string }>("/settings")).body.defaultEffort;
+    await seen("ESFORÇO PADRÃO DOS AGENTES");
+    await seen("←→ modelo, esforço e conta");
+    await press(KEY.down);
+    await press(KEY.right);
+    await seen("esforço padrão: baixo");
+    assert.equal(await effort(), "low");
+    await press(KEY.left);
+    await seen("esforço padrão: o do Claude Code");
+    assert.equal(await effort(), undefined);
+    await press(KEY.left);
+    await seen("esforço padrão: máximo");
+    assert.equal(await effort(), "max");
+    assert.equal((await t.api<{ defaultModel: string }>("/settings")).body.defaultModel, "claude-sonnet-5-5", "o modelo ficou");
+    // O destaque (o fundo na cor de destaque) fica no escolhido. Nos testes a tela sai sem cores: liga
+    // as cores do chalk só para conferir, e redesenha.
+    const colors = chalk.level;
+    chalk.level = 3;
+    try {
+      await press(KEY.up, KEY.down);
+      const background = `\x1b\\[48;2;${[1, 3, 5].map((at) => parseInt(theme.accent.slice(at, at + 2), 16)).join(";")}m`;
+      const effortLine = () => frame().split("\n").find((line) => line.includes("muito alto")) ?? "";
+      await waitFor(() => new RegExp(`${background}(?:\x1b\\[[\\d;]*m)* máximo `).test(effortLine()), 8000).catch(() =>
+        assert.fail(`sem destaque em máximo: ${JSON.stringify(effortLine())}`),
+      );
+      assert.equal(effortLine().split(background.replace(/\\/g, "")).length - 1, 1, "só um em destaque");
+    } finally {
+      chalk.level = colors;
+    }
+    // Mudou por fora (pela API, ou em outra janela): a tela recarrega a config e segue dali.
+    await t.api("/settings", { method: "PATCH", body: { defaultEffort: "medium", accent: "#F5A76C" } });
+    await seen(/laranja\s+#F5A76C\s+✓ em uso/);
+    await press(KEY.right);
+    await seen("esforço padrão: alto");
+    assert.equal(await effort(), "high");
+    // A conta, uma linha abaixo.
+    await press(KEY.down);
+    await seen("←→ troca de conta · n adiciona outra · esc lateral");
+    await t.api("/settings", { method: "PATCH", body: { accent: null, defaultModel: "claude-haiku-5-5", defaultEffort: null } });
     await press(KEY.escape);
     for (let step = 0; step < 14; step++) ui.stdin.write(KEY.up);
     await seen(/▌○ analista/);

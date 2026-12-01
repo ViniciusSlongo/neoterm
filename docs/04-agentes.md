@@ -49,6 +49,9 @@ alto (`xhigh`) ou máximo (`max`).
 | Formulário | campo **Esforço**, `←→` |
 | Conversa | `:effort high` (`:effort` mostra o atual) |
 | Terminal | `neoterm agent new … --effort high` |
+| Config (`c`) | **Esforço padrão dos agentes**, `←→`: vale para os agentes sem esforço no `AGENT.md` |
+
+Sem esforço no agente nem na config ("padrão" nos dois), vale o padrão do Claude Code.
 
 ## Contexto
 

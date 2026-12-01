@@ -47,7 +47,7 @@ Salvam sozinhas em `~/.neoterm/agents/<nome>/notas.txt`. O agente não as vê.
 | Painel | `d`, `:dashboard` | motor, máquina, plano, trabalho do dia, agentes |
 | Revisões | `v`, `:reviews` | as revisões dos agentes; `enter` abre o detalhe |
 | Integrações | `i`, `:mcp` | MCPs do Claude Code |
-| Config | `c`, `:config` | cor da interface, modelo padrão, conta do Claude |
+| Config | `c`, `:config` | cor da interface, modelo e esforço padrão, conta do Claude |
 | Processos | `s`, `:processes` | memória e serviços do agente; `x` encerra |
 | Rotinas | `r`, `:routines` | rotinas da conversa |
 | Ajuda | `?`, `:help` | comandos e teclas |

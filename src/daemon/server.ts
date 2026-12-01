@@ -61,6 +61,8 @@ const SettingsPatch = z.object({
     .nullable()
     .optional(),
   defaultModel: z.string().min(1).optional(),
+  /** O esforço padrão dos agentes; null volta ao do Claude Code. */
+  defaultEffort: z.enum(EFFORTS, { error: `use um destes: ${EFFORTS.join(", ")}` }).nullable().optional(),
   notesPinned: z.boolean().optional(),
 });
 const UseAccount = z.object({ name: z.string().min(1) });
@@ -172,6 +174,7 @@ export function createApp(neoterm: Neoterm): Hono {
     const current = await readSettings();
     const next = { ...current, ...patch };
     if (patch.accent === null) delete next.accent;
+    if (patch.defaultEffort === null) delete next.defaultEffort;
     await writeSettings(next as Awaited<ReturnType<typeof readSettings>>);
     bus.changed("settings");
     return c.json(await readSettings());

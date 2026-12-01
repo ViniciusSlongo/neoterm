@@ -215,13 +215,15 @@ export class TurnEngine {
     const input = new TurnInput({ injectable: spec.trigger === "chat" });
     if (input.injectable) this.#inputs.set(spec.conversationId, input);
     const recorder = new TurnRecorder({ db, bus: this.#bus, spec, runId: run.id, emit });
+    const effort = spec.agent.effort ?? settings.defaultEffort;
     try {
       const base: Omit<ClaudeTurn, "sessionId" | "resume"> = {
         prompt: spec.prompt,
         agent: slug,
         cwd: spec.cwd,
         model: spec.agent.model ?? settings.defaultModel,
-        ...(spec.agent.effort ? { effort: spec.agent.effort } : {}),
+        // O do AGENT.md; sem ele, o padrão da config; sem os dois, o do Claude Code (sem --effort).
+        ...(effort ? { effort } : {}),
         systemPrompt: await buildSystemPrompt(spec.agent, {
           mode: spec.mode,
           now: new Date(),
