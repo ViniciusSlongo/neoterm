@@ -63,10 +63,18 @@ describe("pedir revisão", () => {
     expectation = await register("ana", project.folder, "x vale 2");
   });
 
-  it("rodada 1: o revisor roda numa sessão própria, na pasta, com as skills e sem as ferramentas do neoterm; o veredito chega e acorda quem pediu", async () => {
+  it("rodada 1: o revisor roda numa sessão própria, na pasta, com as skills, esforço médio e sem as ferramentas do neoterm; o veredito chega e acorda quem pediu", async () => {
     first = project.commit("x = 2");
     setScript({ ana: [call("request_review", { expectation, commit: first.slice(0, 10), base: "main~1", request: "a pessoa pediu x = 2", tested: "rodei o app" }), "vou corrigir"], revisor: answer(verdict(first, 1)) });
-    const outcome = await t.neoterm.chat("ana", "pede a revisão");
+    // Um esforço padrão dos agentes, que não vale para o revisor. Fica até o revisor começar: ele lê a
+    // config no começo da rodada.
+    const configured = await readSettings();
+    const reviewersBefore = reviewerCalls().length;
+    await writeSettings({ ...configured, defaultEffort: "max" });
+    const outcome = await t.neoterm.chat("ana", "pede a revisão").finally(async () => {
+      await waitFor(() => reviewerCalls().length > reviewersBefore).catch(() => {});
+      await writeSettings(configured);
+    });
     assert.match(
       outcome.text,
       new RegExp(`^\\[request_review\\] Revisão 1, rodada 1 pedida \\(expectativa ${expectation}, versão 1, commit ${first.slice(0, 7)}\\)\\. O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar\\. Não peça de novo\\.$`),
@@ -76,6 +84,9 @@ describe("pedir revisão", () => {
     const reviewer = reviewerCalls()[0]!;
     assert.equal(reviewer.cwd, project.folder);
     assert.ok(argOf(reviewer, "--plugin-dir"), "com as skills do time");
+    assert.equal(argOf(reviewer, "--effort"), "medium", "o esforço do revisor, não o padrão dos agentes");
+    const asked = fakeCalls().find((entry) => entry.agent === "ana" && entry.prompt.includes("pede a revisão"))!;
+    assert.equal(argOf(asked, "--effort"), "max", "o agente, com o padrão da config");
     assert.equal(argOf(reviewer, "--mcp-config"), undefined, "sem as ferramentas do neoterm");
     // Nem os conectores da conta (o Linear é dos agentes): só o que o revisor já usa.
     assert.ok(reviewer.args.includes("--strict-mcp-config"), "sem conectores");

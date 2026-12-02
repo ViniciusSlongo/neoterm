@@ -163,6 +163,9 @@ describe("a correção do veredito sobrevive a uma queda", () => {
     await t.neoterm.chat("uma", "pede a revisão");
     const review = (await reviewOf(expectation)).number;
     await waitFor(() => reviewerCalls().some((entry) => entry.prompt.startsWith("O bloco hw-veredito da rodada 1 não está certo")));
+    // A correção também roda com o esforço do revisor.
+    const correction = reviewerCalls().find((entry) => entry.prompt.startsWith("O bloco hw-veredito da rodada 1 não está certo"))!;
+    assert.equal(argOf(correction, "--effort"), "medium");
     const during = await roundOf(review, 1);
     assert.deepEqual([during.status, during.correctionAsked, during.output], ["running", false, incoherent]);
     await waitFor(async () => (await roundOf(review, 1)).delivery === "done", 15_000);
@@ -219,6 +222,7 @@ describe("a correção do veredito sobrevive a uma queda", () => {
     const calls = reviewerCalls().slice(before);
     assert.equal(calls.length, 1, "só a correção sem resposta chama o revisor");
     assert.equal(argOf(calls[0]!, "--resume"), unanswered.review.sessionId, "na mesma sessão");
+    assert.equal(argOf(calls[0]!, "--effort"), "medium", "a retomada, com o esforço do revisor");
     assert.match(calls[0]!.prompt, /^O bloco hw-veredito da rodada 1 não está certo:\n- "aprovado" com 1 achado que bloqueia/);
     const fixed = await roundOf(unanswered.review.number, 1);
     assert.deepEqual([fixed.status, fixed.verdictStatus, fixed.correctionAsked], ["done", "mudancas", true]);

@@ -115,8 +115,8 @@ export const AGENT_CONNECTORS = ["https://mcp.linear.app/*"] as const;
  * - apagar (o pedido foi ler, criar e editar), inclusive o que o Linear criar depois;
  * - mesclar, aprovar, comentar ou mudar código em revisão (os diffs do Linear): passaria por fora da
  *   revisão e da trava de push do neoterm, que só sobem o commit aprovado. Ler diffs continua;
- * - mudar quem tem acesso (compartilhar) e marcar as notificações da caixa de entrada da pessoa:
- *   fora até a pessoa dizer se libera.
+ * - mudar quem tem acesso (compartilhar) e marcar as notificações da caixa de entrada da pessoa: a
+ *   pessoa decidiu manter fora (02/12/2026).
  */
 export const DENIED_CONNECTOR_TOOLS = [
   "mcp__claude_ai_*__delete_*",

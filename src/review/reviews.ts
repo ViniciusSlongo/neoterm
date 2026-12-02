@@ -5,7 +5,7 @@ import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or, sql } from "dr
 import type { Delivery } from "../agents/deliver.ts";
 import { REVIEWER_NAME } from "../agents/identity.ts";
 import { raiseAttention, resolveAttentionOf } from "../attention.ts";
-import { readSettings } from "../config.ts";
+import { type Effort, readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { type Database, errorMessage } from "../db/client.ts";
 import { expectations, reviewRounds, reviews } from "../db/schema.ts";
@@ -68,6 +68,11 @@ export const REVIEW_ATTEMPTS = 3;
 export const REVIEW_TURN_LIMIT_MS = 2 * 3_600_000;
 /** Quantas rodadas seguidas sem aprovação levam a decisão para a pessoa. */
 export const ROUNDS_BEFORE_PERSON = 3;
+/**
+ * O esforço de todo turno do revisor, fixo: não segue o esforço padrão dos agentes (a pessoa em
+ * 02/12/2026: "nao, usa o medio"). O modelo, sim, é o padrão.
+ */
+export const REVIEWER_EFFORT: Effort = "medium";
 
 const run = promisify(execFile);
 
@@ -435,6 +440,7 @@ export class Reviews {
         prompt,
         cwd: session.folder,
         model: options.model,
+        effort: REVIEWER_EFFORT,
         systemPrompt: REVIEWER_SYSTEM,
         addDirs: [],
         pluginDirs: [options.pluginDir],

@@ -80,8 +80,9 @@ ele grava uma versão nova com `revise_expectation`, dizendo o que mudou, por qu
 `get_expectation` mostra o texto e o histórico.
 
 Depois de implementar e testar, o agente pede a revisão do commit com `request_review`. O revisor
-trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, e o veredito chega na
-conversa do agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
+trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, o modelo padrão e
+esforço médio (o esforço padrão dos agentes não vale para ele). O veredito chega na conversa do
+agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
 duas revisões rodam ao mesmo tempo. Um turno do revisor tem no máximo 2 h: passou disso, ele é
 encerrado e a rodada falha (a falha chega ao agente, que pode pedir de novo). O que o revisor deixar
 rodando (um teste, um servidor) é encerrado quando a rodada termina, e fica registrado no log do
