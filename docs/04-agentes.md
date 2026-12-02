@@ -190,3 +190,24 @@ Agente parado há 30 minutos com serviços rodando aparece em **precisa de você
 
 `i` na lateral mostra os MCPs do Claude Code e o status de cada um. Para conectar ou
 autenticar, use `/mcp` no Claude Code.
+
+Os agentes usam o **Linear** da conta do Claude em uso: leem, criam e editam. Algumas
+coisas ficam bloqueadas:
+
+- apagar;
+- mesclar, aprovar ou comentar código em revisão;
+- mudar quem tem acesso;
+- marcar as notificações da sua caixa de entrada.
+
+As outras integrações ficam fora dos agentes. A exceção é uma pasta que libere outras no próprio
+`.claude/settings.json` (`allowedMcpServers`): essa lista se soma à do neoterm. Na tela de
+integrações, o Linear aparece marcado com `◆ agentes`.
+
+O conector é de cada conta do Claude. Numa conta adicionada com `neoterm account add`, autentique o
+Linear nela também:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.neoterm/accounts/<nome> claude mcp login "claude.ai Linear"
+```
+
+Sem isso, os agentes ficam sem o Linear enquanto o neoterm estiver nessa conta.

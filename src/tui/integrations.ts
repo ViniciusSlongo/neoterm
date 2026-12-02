@@ -28,6 +28,16 @@ function row(server: Integration, glyph: string, color: string, nameWidth: numbe
     h(Text, { color }, ` ${glyph} `),
     h(Text, { bold: true }, server.name.padEnd(nameWidth)),
     h(Text, { color: theme.muted }, `${where.padEnd(18)}  ${server.target}`),
+    server.agents ? h(Text, { color: theme.accent }, "  ◆ agentes") : null,
+  );
+}
+
+/** O aviso em destaque: uma barra na cor, o título e o resto apagado. */
+function notice(title: string, rest: string): ReactNode {
+  return h(
+    Box,
+    { key: "notice", marginTop: 1, flexShrink: 0, borderStyle: "bold", borderTop: false, borderRight: false, borderBottom: false, borderColor: theme.amber, paddingLeft: 1 },
+    h(Transform, { transform: dropWrapSpace }, h(Text, { wrap: "wrap" }, h(Text, { color: theme.amber, bold: true }, title), h(Text, { color: theme.muted }, rest))),
   );
 }
 
@@ -55,21 +65,21 @@ export function renderIntegrations(data: Integrations | null, options: { loading
   if (options.loading) lines.push(h(Text, { key: "reloading", color: theme.muted }, "verificando de novo…"));
   if (data.error) lines.push(h(Text, { key: "err", color: theme.red, wrap: "wrap" }, data.error));
 
-  if (!data.agentsUseThem) {
+  // Os agentes usam só as marcadas (o Linear), da conta do Claude em uso. Um motor de antes não marca
+  // nenhuma: aí vale o aviso de antes.
+  const used = data.servers.filter((server) => server.agents).map((server) => server.name);
+  if (used.length > 0) {
     lines.push(
-      h(
-        Box,
-        { key: "notice", marginTop: 1, flexShrink: 0, borderStyle: "bold", borderTop: false, borderRight: false, borderBottom: false, borderColor: theme.amber, paddingLeft: 1 },
-        h(
-          Transform,
-          { transform: dropWrapSpace },
-          h(
-          Text,
-          { wrap: "wrap" },
-          h(Text, { color: theme.amber, bold: true }, "Os agentes do neoterm ainda não usam estas integrações. "),
-          h(Text, { color: theme.muted }, "Eles rodam só com as ferramentas do neoterm (rotinas, retornos, memória, ask_agent); estas valem no Claude Code que você usa direto."),
-          ),
-        ),
+      notice(
+        `Os agentes do neoterm usam ${used.join(" e ")}: ler, criar e editar, sem apagar. `,
+        "As outras integrações ficam fora deles e valem no Claude Code que você usa direto. Vale a conta do Claude em uso: numa conta em que o conector pede autenticação, o agente fica sem ele.",
+      ),
+    );
+  } else if (!data.agentsUseThem) {
+    lines.push(
+      notice(
+        "Os agentes do neoterm ainda não usam estas integrações. ",
+        "Eles rodam só com as ferramentas do neoterm (rotinas, retornos, memória, ask_agent); estas valem no Claude Code que você usa direto.",
       ),
     );
   }

@@ -394,11 +394,13 @@ describe("a interface", () => {
     await type(":mcp");
     await press(KEY.enter);
     await seen(/integrações .*MCP, pelo Claude Code/);
-    await seen("CONECTADAS (1)");
+    await seen("CONECTADAS (2)");
     await seen("Google Drive");
     await seen("drivemcp.googleapis.com");
+    await seen(/Linear\s+conta claude\.ai\s+mcp\.linear\.app\s+◆ agentes/);
     await seen("PRECISAM DE AUTENTICAÇÃO (1)");
-    await seen("ainda não usam estas integrações");
+    await seen("Os agentes do neoterm usam Linear: ler, criar e editar");
+    assert.doesNotMatch(frame(), /ainda não usam/);
     assert.doesNotMatch(frame(), /segredo/);
     // De volta à conversa.
     await press(KEY.escape);

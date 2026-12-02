@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { listAgents } from "./agents/identity.ts";
 import { CLAUDE_BIN } from "./config.ts";
+import { AGENT_CONNECTORS } from "./runner/claude.ts";
 
 /*
  * As integrações (servidores MCP), como o Claude Code as vê. O neoterm não guarda nem gerencia
@@ -26,15 +27,23 @@ export type Integration = {
   /** O endereço (só o host) ou o programa que roda. */
   target: string;
   status: IntegrationStatus;
+  /** Os agentes do neoterm usam esta: um conector da conta em AGENT_CONNECTORS (o Linear). */
+  agents?: true;
 };
 
 export type Integrations = {
   checkedAt: string;
   servers: Integration[];
-  /** Os agentes do neoterm rodam com --strict-mcp-config: só com as ferramentas do neoterm. */
+  /**
+   * Se os agentes usam todas estas. Não: eles usam só as marcadas com `agents` (o Linear), além das
+   * ferramentas do neoterm. Fica para a interface de antes, que não conhece a marca.
+   */
   agentsUseThem: boolean;
   error?: string;
 };
+
+/** Os endereços dos conectores que os agentes usam, só o host (o que a lista mostra). */
+const AGENT_HOSTS: string[] = AGENT_CONNECTORS.map((pattern) => new URL(pattern.replaceAll("*", "")).host);
 
 const STATUS: Record<string, IntegrationStatus> = { "✔": "connected", "✓": "connected", "!": "needs_auth", "✗": "failed", "✘": "failed", "⏸": "pending" };
 
@@ -62,11 +71,13 @@ export function parseMcpList(output: string): Integration[] {
     if (!match) continue;
     const [, rawName, target, symbol] = match as unknown as [string, string, string, string];
     const fromAccount = rawName.startsWith("claude.ai ");
+    const host = safeTarget(target);
     servers.push({
       name: fromAccount ? rawName.slice("claude.ai ".length) : rawName,
       source: fromAccount ? "conta" : "claude-code",
-      target: safeTarget(target),
+      target: host,
       status: STATUS[symbol] ?? "unchecked",
+      ...(fromAccount && AGENT_HOSTS.includes(host) ? { agents: true as const } : {}),
     });
   }
   return servers;

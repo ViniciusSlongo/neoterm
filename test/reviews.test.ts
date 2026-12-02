@@ -77,6 +77,10 @@ describe("pedir revisão", () => {
     assert.equal(reviewer.cwd, project.folder);
     assert.ok(argOf(reviewer, "--plugin-dir"), "com as skills do time");
     assert.equal(argOf(reviewer, "--mcp-config"), undefined, "sem as ferramentas do neoterm");
+    // Nem os conectores da conta (o Linear é dos agentes): só o que o revisor já usa.
+    assert.ok(reviewer.args.includes("--strict-mcp-config"), "sem conectores");
+    assert.equal(argOf(reviewer, "--settings"), undefined);
+    assert.equal(argOf(reviewer, "--disallowedTools"), undefined);
     session = argOf(reviewer, "--session-id");
     assert.ok(session);
     assert.match(reviewer.system, /^Você é revisor, o revisor de código do neoterm\./);

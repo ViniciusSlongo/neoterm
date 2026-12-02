@@ -382,4 +382,55 @@ describe("o esforço padrão dos agentes (config)", () => {
   });
 });
 
+describe("o Linear nos agentes", () => {
+  /** O que o turno deixa entrar e o que tira: a lista de servidores permitidos e as ferramentas bloqueadas. */
+  const connectorsOf = (call: ReturnType<typeof lastCall>) => ({
+    strict: call.args.includes("--strict-mcp-config"),
+    allowed: (JSON.parse(argOf(call, "--settings") ?? "{}") as { allowedMcpServers?: { serverUrl: string }[] }).allowedMcpServers,
+    denied: argOf(call, "--disallowedTools")?.split(","),
+    neoterm: (JSON.parse(argOf(call, "--mcp-config") ?? "{}") as { mcpServers?: { neoterm?: { url: string } } }).mcpServers?.neoterm?.url,
+  });
+  const DENIED = [
+    "mcp__claude_ai_*__delete_*",
+    "mcp__claude_ai_*__merge_*",
+    "mcp__claude_ai_*__update_diff",
+    "mcp__claude_ai_*__submit_diff_review",
+    "mcp__claude_ai_*__resolve_diff_thread",
+    "mcp__claude_ai_*__save_diff_comment",
+    "mcp__claude_ai_*__share_*",
+    "mcp__claude_ai_*__unshare_*",
+    "mcp__claude_ai_*__mark_notification",
+  ];
+
+  it("a conversa e o grupo rodam com o Linear e as ferramentas do neoterm, e mais nenhum servidor; sem apagar, mesclar ou compartilhar", async () => {
+    await makeAgent("linear", { name: "Linear" });
+    await makeAgent("linear2", { name: "Linear2" });
+    await t.neoterm.chat("linear", "oi");
+    const chat = connectorsOf(lastCall("Linear"));
+    assert.equal(chat.strict, false, "os conectores da conta só entram sem --strict-mcp-config");
+    assert.match(chat.neoterm ?? "", /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    assert.deepEqual(chat.allowed, [{ serverUrl: chat.neoterm }, { serverUrl: "https://mcp.linear.app/*" }]);
+    assert.deepEqual(chat.denied, DENIED);
+    // Num grupo, o turno é o mesmo.
+    const folder = makeFolder("grupo-linear");
+    assert.equal((await t.api("/groups", { body: { slug: "linear-grupo", folder, members: ["linear", "linear2"], coordinator: "linear", objective: "Issues" } })).status, 201);
+    const calls = fakeCalls().length;
+    assert.equal((await t.api("/groups/linear-grupo/messages", { body: { text: "@linear2, olha as issues" } })).status, 202);
+    await waitFor(() => fakeCalls().slice(calls).some((call) => call.agent === "Linear2"), 20_000);
+    await waitFor(async () => !(await t.neoterm.state()).groups.find((group) => group.slug === "linear-grupo")?.busy, 20_000);
+    const group = connectorsOf(fakeCalls().slice(calls).find((call) => call.agent === "Linear2")!);
+    assert.equal(group.strict, false);
+    assert.deepEqual(group.allowed, [{ serverUrl: group.neoterm }, { serverUrl: "https://mcp.linear.app/*" }]);
+    assert.deepEqual(group.denied, DENIED);
+  });
+
+  it("um turno que cai mostra só o erro dele, sem o aviso do Claude Code sobre os conectores barrados", async () => {
+    const outcome = await t.neoterm.chat("linear", "!falhar o claude caiu");
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.error, "o claude caiu");
+    const { body } = await t.api<{ runs: { status: string; error: string }[] }>("/agents/linear/runs?limit=1");
+    assert.equal(body.runs[0]?.error, "o claude caiu");
+  });
+});
+
 await waitFor(() => true);

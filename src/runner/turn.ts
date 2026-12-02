@@ -9,7 +9,7 @@ import type { EventBus, Scope, TurnEvent } from "../events.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import type { AgentRow } from "../store/conversations.ts";
 import { activeAccount, principal } from "../accounts.ts";
-import { ClaudeError, type ClaudeEvent, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
+import { AGENT_CONNECTORS, ClaudeError, type ClaudeEvent, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
 
 export type { TurnEvent } from "../events.ts";
 
@@ -237,6 +237,8 @@ export class TurnEngine {
         addDirs: extraDirs(spec.agent, spec.cwd),
         ...(skills ? { pluginDirs: [skills.pluginDir] } : {}),
         ...(token && mcpUrl ? { mcp: { url: mcpUrl, token } } : {}),
+        // O Linear da conta em uso, para todo agente (src/runner/claude.ts, AGENT_CONNECTORS).
+        connectors: AGENT_CONNECTORS,
         input,
         account,
       };

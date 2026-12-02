@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { claudeArgs, describeToolInput, planLimitRetryAt, toEvents } from "../src/runner/claude.ts";
+import { AGENT_CONNECTORS, claudeArgs, DENIED_CONNECTOR_TOOLS, describeToolInput, planLimitRetryAt, stderrNoise, toEvents } from "../src/runner/claude.ts";
 
 const cwd = "/home/x/agente/workspace";
 
@@ -126,6 +126,49 @@ describe("argumentos do claude", () => {
     assert.ok(args.includes("--strict-mcp-config"));
     assert.ok(!args.includes("--bare"), "--bare desliga o login do plano");
     assert.equal(args[args.indexOf("--system-prompt-snapshot") + 1], "off", "o prompt de cada turno vale");
+  });
+
+  it("sem conectores (o revisor): só os servidores do --mcp-config, sem lista de permitidos", () => {
+    const args = claudeArgs({ ...base, resume: false });
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.ok(!args.includes("--settings"));
+    assert.ok(!args.includes("--disallowedTools"));
+  });
+
+  it("com o Linear (os agentes): sem --strict-mcp-config, só o neoterm e o Linear permitidos, sem o que apaga, mescla ou compartilha", () => {
+    const mcp = { url: "http://127.0.0.1:4777/mcp", token: "a".repeat(48) };
+    const args = claudeArgs({ ...base, resume: false, mcp, connectors: AGENT_CONNECTORS });
+    assert.ok(!args.includes("--strict-mcp-config"), "os conectores da conta só entram sem ele");
+    assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]!), {
+      allowedMcpServers: [{ serverUrl: "http://127.0.0.1:4777/mcp" }, { serverUrl: "https://mcp.linear.app/*" }],
+    });
+    assert.deepEqual(args[args.indexOf("--disallowedTools") + 1]!.split(","), [...DENIED_CONNECTOR_TOOLS]);
+    assert.deepEqual(DENIED_CONNECTOR_TOOLS, [
+      "mcp__claude_ai_*__delete_*",
+      "mcp__claude_ai_*__merge_*",
+      "mcp__claude_ai_*__update_diff",
+      "mcp__claude_ai_*__submit_diff_review",
+      "mcp__claude_ai_*__resolve_diff_thread",
+      "mcp__claude_ai_*__save_diff_comment",
+      "mcp__claude_ai_*__share_*",
+      "mcp__claude_ai_*__unshare_*",
+      "mcp__claude_ai_*__mark_notification",
+    ]);
+    assert.deepEqual([...AGENT_CONNECTORS], ["https://mcp.linear.app/*"], "só o Linear");
+    // As ferramentas do neoterm continuam pelo --mcp-config, com a chave desta execução.
+    assert.match(args[args.indexOf("--mcp-config") + 1]!, /"url":"http:\/\/127\.0\.0\.1:4777\/mcp"/);
+    // O que vem depois de --disallowedTools não é lido como mais uma ferramenta: ele vale um argumento só.
+    assert.match(args[args.indexOf("--disallowedTools") + 2]!, /^--/);
+  });
+
+  it("o erro de um turno que caiu não traz o aviso dos conectores barrados", () => {
+    const stderr = [
+      "Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Gmail, claude.ai Google Drive",
+      "Warning: MCP server blocked by enterprise policy: pessoal",
+      "Error: o claude caiu",
+    ].join("\n");
+    assert.equal(stderrNoise(stderr).trim(), "Error: o claude caiu");
+    assert.equal(stderrNoise("Warning: outra coisa\nfalhou").trim(), "Warning: outra coisa\nfalhou", "os outros avisos ficam");
   });
 });
 

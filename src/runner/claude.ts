@@ -39,6 +39,11 @@ export type ClaudeTurn = {
   account?: Account;
   /** O servidor MCP do neoterm e a chave desta execução. */
   mcp?: { url: string; token: string };
+  /**
+   * Os conectores da conta do Claude (claude.ai) que entram no turno, pelo endereço (AGENT_CONNECTORS).
+   * Sem isto, nenhum: só os servidores do --mcp-config (o do neoterm), como no revisor.
+   */
+  connectors?: readonly string[];
   signal?: AbortSignal;
 };
 
@@ -73,6 +78,60 @@ function turnEnv(turn: ClaudeTurn): NodeJS.ProcessEnv | undefined {
 
 /** O nome com que as ferramentas do neoterm aparecem para o agente: mcp__neoterm__<nome>. */
 export const MCP_SERVER_NAME = "neoterm";
+
+/*
+ * OS CONECTORES DA CONTA DO CLAUDE NOS AGENTES: SÓ O LINEAR, PARA LER, CRIAR E EDITAR (pedido da
+ * pessoa em 02/12/2026: "todos" os agentes; "ler criar e editar"). Os outros conectores da conta
+ * (Gmail, Drive, Agenda…), os servidores MCP do Claude Code pessoal e os .mcp.json das pastas ficam
+ * de fora, inclusive um conector que a pessoa conectar depois.
+ *
+ * Conferido em 02/12/2026, no Claude Code 2.1.334, num `claude -p` com estas opções:
+ * - com --strict-mcp-config, só entram os servidores do --mcp-config; nenhum conector da conta;
+ * - sem ele, entram todos os conectores da conta;
+ * - a lista de servidores permitidos (allowedMcpServers, em --settings) deixa entrar só os que casam:
+ *   o do neoterm, pelo endereço exato, e o Linear, por https://mcp.linear.app/*. Conector da conta
+ *   não casa pelo nome. Com um endereço na lista, o servidor do neoterm também precisa casar pelo
+ *   endereço (pelo nome, ele foi barrado);
+ * - --disallowedTools aceita * no meio do nome e tira as ferramentas do turno (ToolSearch não as acha).
+ * Vale a conta em uso: um conector que pede autenticação nela só não entra, e o turno segue.
+ * O Claude Code avisa no stderr os conectores barrados (stderrNoise).
+ *
+ * Limite: a lista da pasta se soma a esta. Uma pasta com allowedMcpServers no .claude/settings.json
+ * deixa entrar mais (conferido: com https://*, entraram também Claude Data, Claude Docs e Meetings).
+ * Fica assim porque a configuração da pasta já vale inteira, hooks inclusive.
+ */
+export const AGENT_CONNECTORS = ["https://mcp.linear.app/*"] as const;
+
+/**
+ * O que os agentes não fazem nos conectores, mesmo com as ferramentas lá:
+ * - apagar (o pedido foi ler, criar e editar), inclusive o que o Linear criar depois;
+ * - mesclar, aprovar, comentar ou mudar código em revisão (os diffs do Linear): passaria por fora da
+ *   revisão e da trava de push do neoterm, que só sobem o commit aprovado. Ler diffs continua;
+ * - mudar quem tem acesso (compartilhar) e marcar as notificações da caixa de entrada da pessoa:
+ *   fora até a pessoa dizer se libera.
+ */
+export const DENIED_CONNECTOR_TOOLS = [
+  "mcp__claude_ai_*__delete_*",
+  "mcp__claude_ai_*__merge_*",
+  "mcp__claude_ai_*__update_diff",
+  "mcp__claude_ai_*__submit_diff_review",
+  "mcp__claude_ai_*__resolve_diff_thread",
+  "mcp__claude_ai_*__save_diff_comment",
+  "mcp__claude_ai_*__share_*",
+  "mcp__claude_ai_*__unshare_*",
+  "mcp__claude_ai_*__mark_notification",
+] as const;
+
+/** O aviso do Claude Code sobre os servidores que a lista de permitidos barrou: ruído, não o erro. */
+const BLOCKED_NOTICE = /^Warning: (?:claude\.ai MCP servers|MCP server) blocked by enterprise policy:/;
+
+/** O stderr de um turno sem os avisos dos conectores barrados (que listam todos os da conta). */
+export function stderrNoise(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !BLOCKED_NOTICE.test(line.trim()))
+    .join("\n");
+}
 
 /** Quanto do plano já foi usado, como o Claude Code informa a cada turno. */
 export type PlanUsage = {
@@ -326,11 +385,20 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     "--dangerously-skip-permissions",
     // Sem os hooks, plugins e servidores MCP da sua configuração pessoal. A configuração da pasta
     // (o CLAUDE.md e o .claude/ do projeto) vale, como valeria para você ali. As skills do time
-    // entram por --plugin-dir, que vale mesmo assim.
+    // entram por --plugin-dir, que vale mesmo assim. Dos conectores da conta, só os do turno
+    // (AGENT_CONNECTORS, nos agentes).
     "--setting-sources",
     "project",
-    "--strict-mcp-config",
   ];
+  const connectors = turn.connectors ?? [];
+  if (connectors.length === 0) {
+    args.push("--strict-mcp-config");
+  } else {
+    // Os conectores da conta só entram sem o --strict-mcp-config: aí a lista de permitidos é quem
+    // barra o resto (AGENT_CONNECTORS).
+    const allowed = [...(turn.mcp ? [turn.mcp.url] : []), ...connectors].map((serverUrl) => ({ serverUrl }));
+    args.push("--settings", JSON.stringify({ allowedMcpServers: allowed }), "--disallowedTools", DENIED_CONNECTOR_TOOLS.join(","));
+  }
   if (turn.mcp) {
     args.push(
       "--mcp-config",
@@ -428,7 +496,7 @@ export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> 
     }
     if (!finished) {
       throw new ClaudeError(
-        stderr.trim() || `o claude terminou sem resposta (código ${code})`,
+        stderrNoise(stderr).trim() || `o claude terminou sem resposta (código ${code})`,
         code,
         started,
       );

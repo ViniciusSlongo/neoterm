@@ -122,6 +122,7 @@ if (argv[0] === "mcp" && argv[1] === "list") {
         "",
         "claude.ai Google Drive: https://drivemcp.googleapis.com/mcp/v1?token=segredo - ✔ Connected",
         "claude.ai Slack: https://mcp.slack.com/mcp - ! Needs authentication",
+        "claude.ai Linear: https://mcp.linear.app/mcp - ✔ Connected",
         "github: npx -y @modelcontextprotocol/server-github - ✗ Failed to connect",
         "",
       ].join("\n"),
@@ -131,6 +132,12 @@ if (argv[0] === "mcp" && argv[1] === "list") {
 
 const state = process.env.FAKE_CLAUDE_STATE ?? join(process.cwd(), ".fake-claude");
 mkdirSync(join(state, "sessions"), { recursive: true });
+
+// Com uma lista de servidores permitidos (--settings com allowedMcpServers), o Claude Code de verdade
+// avisa no stderr, logo no começo, os conectores da conta que ela barrou (conferido em 02/12/2026).
+if (/"allowedMcpServers"/.test(option("--settings") ?? "")) {
+  process.stderr.write("Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Gmail, claude.ai Google Drive, claude.ai Slack\n");
+}
 
 // A entrada: em stream-json (uma mensagem por linha, como o neoterm manda; mais podem chegar com o
 // turno andando), ou texto puro.
