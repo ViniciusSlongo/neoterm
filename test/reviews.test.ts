@@ -95,6 +95,13 @@ describe("pedir revisão", () => {
     session = argOf(reviewer, "--session-id");
     assert.ok(session);
     assert.match(reviewer.system, /^Você é revisor, o revisor de código do neoterm\./);
+    // Duas revisões rodam ao mesmo tempo: a limpeza de uma não pode levar a worktree da outra.
+    assert.ok(
+      reviewer.system.includes(
+        "Experimentos numa worktree temporária, removida no fim. Remova só o que você criou (git worktree remove na sua worktree): nunca a pasta de cima, como /tmp/hw-revisao, nem o que for de outra revisão, que pode estar rodando ao mesmo tempo.",
+      ),
+      reviewer.system,
+    );
     for (const piece of [
       `Pedido de revisão, rodada 1 (revisão 1 da expectativa ${expectation}: x vale 2).`,
       `- Commit: ${first}. Base: ${project.base}. O diff: git diff ${project.base}...${first}.`,
