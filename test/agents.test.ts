@@ -424,6 +424,20 @@ describe("o Linear nos agentes", () => {
     assert.deepEqual(group.denied, DENIED);
   });
 
+  it("o .mcp.json da pasta do agente fica fora, mesmo com o endereço do Linear: o Linear dele é só o da conta", async () => {
+    const folder = makeFolder("linear-mcpjson");
+    writeFileSync(join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { "linear-proj": { type: "http", url: "https://mcp.linear.app/mcp" } } }));
+    await makeAgent("linear-mcpjson", { name: "LinearMcp", folders: [folder] });
+    await t.neoterm.chat("linear-mcpjson", "oi");
+    const call = lastCall("LinearMcp");
+    assert.equal(realpathSync(call.cwd), realpathSync(folder));
+    const settings = JSON.parse(argOf(call, "--settings")!) as { allowedMcpServers: { serverUrl: string }[]; disabledMcpjsonServers?: string[] };
+    assert.deepEqual(settings.disabledMcpjsonServers, ["linear-proj"]);
+    assert.deepEqual(settings.allowedMcpServers, [{ serverUrl: connectorsOf(call).neoterm }, { serverUrl: "https://mcp.linear.app/*" }]);
+    // Os outros agentes, sem .mcp.json, ficam com o --settings de sempre.
+    assert.equal((JSON.parse(argOf(lastCall("Linear"), "--settings")!) as Record<string, unknown>).disabledMcpjsonServers, undefined);
+  });
+
   it("um turno que cai mostra só o erro dele, sem o aviso do Claude Code sobre os conectores barrados", async () => {
     const outcome = await t.neoterm.chat("linear", "!falhar o claude caiu");
     assert.equal(outcome.ok, false);

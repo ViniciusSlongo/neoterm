@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { isAbsolute, relative } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { CLAUDE_BIN, NEOTERM_HOME } from "../config.ts";
@@ -92,13 +93,20 @@ export const MCP_SERVER_NAME = "neoterm";
  *   o do neoterm, pelo endereço exato, e o Linear, por https://mcp.linear.app/*. Conector da conta
  *   não casa pelo nome. Com um endereço na lista, o servidor do neoterm também precisa casar pelo
  *   endereço (pelo nome, ele foi barrado);
- * - --disallowedTools aceita * no meio do nome e tira as ferramentas do turno (ToolSearch não as acha).
+ * - --disallowedTools aceita * no meio do nome e tira as ferramentas do turno (ToolSearch não as acha);
+ * - os servidores do Claude Code pessoal (escopos user e local do .claude.json) não entram, pelo
+ *   --setting-sources project;
+ * - os .mcp.json da pasta do turno e das de cima entram, mesmo sem aprovação, e um com o endereço do
+ *   Linear casa com a lista. disabledMcpjsonServers os tira, pelo nome (não aceita *), e vence a
+ *   aprovação da pasta (enableAllProjectMcpServers, enabledMcpjsonServers): folderMcpServers. O de uma
+ *   pasta do --add-dir não entra. Um .mcp.json quebrado não derruba o turno.
  * Vale a conta em uso: um conector que pede autenticação nela só não entra, e o turno segue.
  * O Claude Code avisa no stderr os conectores barrados (stderrNoise).
  *
  * Limite: a lista da pasta se soma a esta. Uma pasta com allowedMcpServers no .claude/settings.json
- * deixa entrar mais (conferido: com https://*, entraram também Claude Data, Claude Docs e Meetings).
- * Fica assim porque a configuração da pasta já vale inteira, hooks inclusive.
+ * deixa entrar outros conectores da conta (conferido: com https://*, entraram também Claude Data,
+ * Claude Docs e Meetings). Fica assim porque a configuração da pasta já vale inteira, hooks inclusive.
+ * Os .mcp.json, não: eles saem sempre.
  */
 export const AGENT_CONNECTORS = ["https://mcp.linear.app/*"] as const;
 
@@ -121,6 +129,37 @@ export const DENIED_CONNECTOR_TOOLS = [
   "mcp__claude_ai_*__unshare_*",
   "mcp__claude_ai_*__mark_notification",
 ] as const;
+
+/**
+ * Os servidores dos .mcp.json que o Claude Code carregaria num turno nesta pasta: o da pasta e os das
+ * de cima, o mais perto primeiro, sem repetir. Pelo caminho real, que é o que o Claude Code vê quando
+ * o motor o abre na pasta (/tmp é /private/tmp). Um .mcp.json que não se lê ou não é JSON conta como
+ * vazio.
+ */
+export function folderMcpServers(cwd: string): string[] {
+  const names = new Set<string>();
+  for (let dir = realPath(cwd); ; dir = dirname(dir)) {
+    for (const name of mcpJsonServers(join(dir, ".mcp.json"))) names.add(name);
+    if (dirname(dir) === dir) break;
+  }
+  return [...names];
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function mcpJsonServers(file: string): string[] {
+  try {
+    return Object.keys((JSON.parse(readFileSync(file, "utf8")) as { mcpServers?: object }).mcpServers ?? {});
+  } catch {
+    return [];
+  }
+}
 
 /** O aviso do Claude Code sobre os servidores que a lista de permitidos barrou: ruído, não o erro. */
 const BLOCKED_NOTICE = /^Warning: (?:claude\.ai MCP servers|MCP server) blocked by enterprise policy:/;
@@ -395,9 +434,12 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     args.push("--strict-mcp-config");
   } else {
     // Os conectores da conta só entram sem o --strict-mcp-config: aí a lista de permitidos é quem
-    // barra o resto (AGENT_CONNECTORS).
+    // barra o resto (AGENT_CONNECTORS). Os .mcp.json das pastas entrariam pelo endereço (um com o
+    // Linear casa): saem pelo nome.
     const allowed = [...(turn.mcp ? [turn.mcp.url] : []), ...connectors].map((serverUrl) => ({ serverUrl }));
-    args.push("--settings", JSON.stringify({ allowedMcpServers: allowed }), "--disallowedTools", DENIED_CONNECTOR_TOOLS.join(","));
+    const folder = folderMcpServers(turn.cwd);
+    const settings = { allowedMcpServers: allowed, ...(folder.length > 0 ? { disabledMcpjsonServers: folder } : {}) };
+    args.push("--settings", JSON.stringify(settings), "--disallowedTools", DENIED_CONNECTOR_TOOLS.join(","));
   }
   if (turn.mcp) {
     args.push(

@@ -199,9 +199,11 @@ coisas ficam bloqueadas:
 - mudar quem tem acesso;
 - marcar as notificações da sua caixa de entrada.
 
-As outras integrações ficam fora dos agentes. A exceção é uma pasta que libere outras no próprio
-`.claude/settings.json` (`allowedMcpServers`): essa lista se soma à do neoterm. Na tela de
-integrações, o Linear aparece marcado com `◆ agentes`.
+As outras integrações ficam fora dos agentes. Isso inclui os servidores do `.mcp.json` da pasta do
+agente ou de uma pasta acima dela, mesmo um com o endereço do Linear: o Linear dos agentes é só o da
+conta. A exceção é uma pasta que libere outros conectores da conta no próprio `.claude/settings.json`
+(`allowedMcpServers`): essa lista se soma à do neoterm. Na tela de integrações, o Linear aparece
+marcado com `◆ agentes`.
 
 O conector é de cada conta do Claude. Numa conta adicionada com `neoterm account add`, autentique o
 Linear nela também:

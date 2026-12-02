@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { AGENT_CONNECTORS, claudeArgs, DENIED_CONNECTOR_TOOLS, describeToolInput, planLimitRetryAt, stderrNoise, toEvents } from "../src/runner/claude.ts";
+import {
+  AGENT_CONNECTORS,
+  claudeArgs,
+  DENIED_CONNECTOR_TOOLS,
+  describeToolInput,
+  folderMcpServers,
+  planLimitRetryAt,
+  stderrNoise,
+  toEvents,
+} from "../src/runner/claude.ts";
 
 const cwd = "/home/x/agente/workspace";
 
@@ -159,6 +171,44 @@ describe("argumentos do claude", () => {
     assert.match(args[args.indexOf("--mcp-config") + 1]!, /"url":"http:\/\/127\.0\.0\.1:4777\/mcp"/);
     // O que vem depois de --disallowedTools não é lido como mais uma ferramenta: ele vale um argumento só.
     assert.match(args[args.indexOf("--disallowedTools") + 2]!, /^--/);
+  });
+
+  it("os servidores dos .mcp.json da pasta e das de cima ficam fora, pelo nome, mesmo os do Linear; um quebrado não conta", () => {
+    const root = mkdtempSync(join(tmpdir(), "neoterm-mcpjson-"));
+    const folder = join(root, "p", "agente");
+    mkdirSync(folder, { recursive: true });
+    const linear = { type: "http", url: "https://mcp.linear.app/mcp" };
+    writeFileSync(join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { "linear-proj": linear } }));
+    writeFileSync(join(root, "p", ".mcp.json"), JSON.stringify({ mcpServers: { outro: { type: "http", url: "https://example.com/mcp" }, "linear-proj": linear } }));
+    writeFileSync(join(root, ".mcp.json"), "{ quebrado");
+    const links = mkdtempSync(join(tmpdir(), "neoterm-mcpjson-link-"));
+    try {
+      const mcp = { url: "http://127.0.0.1:4777/mcp", token: "a".repeat(48) };
+      const settings = (cwd: string) => {
+        const args = claudeArgs({ ...base, cwd, resume: false, mcp, connectors: AGENT_CONNECTORS });
+        return JSON.parse(args[args.indexOf("--settings") + 1]!) as Record<string, unknown>;
+      };
+      assert.deepEqual(settings(folder), {
+        allowedMcpServers: [{ serverUrl: "http://127.0.0.1:4777/mcp" }, { serverUrl: "https://mcp.linear.app/*" }],
+        disabledMcpjsonServers: ["linear-proj", "outro"],
+      });
+      assert.deepEqual(settings(join(root, "p")).disabledMcpjsonServers, ["outro", "linear-proj"], "o mais perto primeiro");
+      assert.deepEqual(folderMcpServers(join(folder, "nao-existe")), ["linear-proj", "outro"], "anda para cima mesmo de uma pasta que não existe");
+      // Só o quebrado: nenhum servidor, e o --settings de sempre.
+      assert.deepEqual(settings(root), { allowedMcpServers: [{ serverUrl: "http://127.0.0.1:4777/mcp" }, { serverUrl: "https://mcp.linear.app/*" }] });
+      // Pelo caminho real, o que o Claude Code vê (/tmp é /private/tmp): o "outro" só está acima da
+      // pasta real, não acima do atalho.
+      const link = join(links, "atalho");
+      symlinkSync(folder, link);
+      assert.deepEqual(folderMcpServers(link), ["linear-proj", "outro"]);
+      // Sem conectores (o revisor), o --strict-mcp-config já tira os .mcp.json: sem --settings.
+      const strict = claudeArgs({ ...base, cwd: folder, resume: false, mcp });
+      assert.ok(strict.includes("--strict-mcp-config"));
+      assert.ok(!strict.includes("--settings"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(links, { recursive: true, force: true });
+    }
   });
 
   it("o erro de um turno que caiu não traz o aviso dos conectores barrados", () => {
