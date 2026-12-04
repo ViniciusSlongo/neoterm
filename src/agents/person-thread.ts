@@ -83,8 +83,8 @@ function body(message: PersonThread["messages"][number]): string {
   return `${message.text.replaceAll("</person_messages>", "</ person_messages>")}${cut}`;
 }
 
-/** Os primeiros `size` caracteres, sem partir ao meio um emoji (um par substituto). */
-function cutAt(text: string, size: number): string {
+/** Os primeiros `size` caracteres, sem partir ao meio um emoji (um par substituto). Serve também ao search_history. */
+export function cutAt(text: string, size: number): string {
   const last = text.charCodeAt(size - 1);
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? size - 1 : size);
 }

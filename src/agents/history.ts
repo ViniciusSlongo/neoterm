@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { agents, type MessageAuthor, messages } from "../db/schema.ts";
-import { stamp } from "./person-thread.ts";
+import { cutAt, stamp } from "./person-thread.ts";
 
 /*
  * A BUSCA NO HISTÓRICO (search_history). Depois de uma compactação, o agente só tem o resumo; o
@@ -60,7 +60,7 @@ export async function readHistoryMessage(db: Database, conversationId: string, i
   const row = found[0]!;
   const cut = row.text.length > HISTORY_MESSAGE_CHARS;
   const text = cut
-    ? `${row.text.slice(0, HISTORY_MESSAGE_CHARS)}\n(… cortada aqui: a mensagem tem ${row.text.length.toLocaleString("pt-BR")} caracteres.)`
+    ? `${cutAt(row.text, HISTORY_MESSAGE_CHARS)}\n(… cortada aqui: a mensagem tem ${row.text.length.toLocaleString("pt-BR")} caracteres.)`
     : row.text;
   return `[${row.id.slice(0, SHORT_ID)}] ${stamp(row.createdAt, timeZone)} · ${who(row)}\n${text}`;
 }

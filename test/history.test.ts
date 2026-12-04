@@ -122,6 +122,7 @@ describe("o trecho e a leitura pelo id", () => {
   let long: { id: string };
   let huge: { id: string };
   let lines: { id: string };
+  let emoji: { id: string };
 
   before(async () => {
     place = await newConversation();
@@ -131,8 +132,10 @@ describe("o trecho e a leitura pelo id", () => {
       { author: "person", text: "primeira linha\n\nsegunda linha com o mapa", minute: 2 },
       { author: "person", text: "um", minute: 3, id: "dupl1234-0000-4000-8000-00000000000a" },
       { author: "person", text: "dois", minute: 4, id: "dupl1234-0000-4000-8000-00000000000b" },
+      // Um emoji nas posições 20.000 e 20.001: o corte não pode parti-lo ao meio.
+      { author: "person", text: `${"z".repeat(HISTORY_MESSAGE_CHARS - 1)}😀${"w".repeat(100)}`, minute: 5 },
     ]);
-    [long, huge, lines] = [seeded[0]!, seeded[1]!, seeded[2]!];
+    [long, huge, lines, emoji] = [seeded[0]!, seeded[1]!, seeded[2]!, seeded[5]!];
   });
 
   it("mostra o trecho em volta da palavra, numa linha", async () => {
@@ -156,6 +159,11 @@ describe("o trecho e a leitura pelo id", () => {
   it("acima de 20.000 caracteres, corta com uma nota", async () => {
     const read = await readHistoryMessage(t.db, place, short(huge.id), ZONE);
     assert.equal(read, `[${short(huge.id)}] 02/12/2026 10:01 · pessoa\n${"z".repeat(HISTORY_MESSAGE_CHARS)}\n(… cortada aqui: a mensagem tem 25.000 caracteres.)`);
+  });
+
+  it("o corte não parte um emoji ao meio: fica antes dele", async () => {
+    const read = await readHistoryMessage(t.db, place, short(emoji.id), ZONE);
+    assert.equal(read, `[${short(emoji.id)}] 02/12/2026 10:05 · pessoa\n${"z".repeat(HISTORY_MESSAGE_CHARS - 1)}\n(… cortada aqui: a mensagem tem 20.101 caracteres.)`);
   });
 
   it("recusa o id curto demais, o ambíguo e o que não existe, sem curinga", async () => {
