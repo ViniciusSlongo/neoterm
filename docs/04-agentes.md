@@ -59,6 +59,10 @@ Quando a conversa chega perto do limite do modelo, o agente compacta o contexto 
 resumo e segue. A conversa mostra um aviso, e o histórico na tela continua inteiro. A partir da
 metade, o cabeçalho mostra quanto do contexto está em uso.
 
+O resumo perde detalhes, mais a cada compactação. Por isso, depois de compactar, o agente recebe de
+novo, palavra por palavra, tudo o que você escreveu na conversa até ali. Cabem 60 mil caracteres:
+uma mensagem com mais de 4 mil entra cortada, e passando do total as mais antigas ficam de fora.
+
 ## Memória
 
 O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça na conversa:

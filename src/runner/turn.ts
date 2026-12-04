@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { type AgentDefinition, listAgents } from "../agents/identity.ts";
+import { loadPersonThread, renderPersonThread } from "../agents/person-thread.ts";
 import { buildSystemPrompt, type RunMode } from "../agents/prompt.ts";
 import { readSettings } from "../config.ts";
 import { teamSkills } from "../skills.ts";
@@ -217,6 +218,8 @@ export class TurnEngine {
     const recorder = new TurnRecorder({ db, bus: this.#bus, spec, runId: run.id, emit });
     const effort = spec.agent.effort ?? settings.defaultEffort;
     try {
+      // Depois de uma compactação, o que a pessoa disse até ela volta inteiro (src/agents/person-thread.ts).
+      const thread = await loadPersonThread(db, { conversationId: spec.conversationId, agentId: spec.agentRow.id, group: Boolean(spec.groupId) });
       const base: Omit<ClaudeTurn, "sessionId" | "resume"> = {
         prompt: spec.prompt,
         agent: slug,
@@ -233,6 +236,7 @@ export class TurnEngine {
           ...(spec.readOnly ? { readOnly: true } : {}),
           ...(spec.extraSystem ? { extra: spec.extraSystem } : {}),
           ...(skills?.mode ? { teamMode: skills.mode } : {}),
+          ...(thread ? { personMessages: renderPersonThread(thread, settings.timezone) } : {}),
         }),
         addDirs: extraDirs(spec.agent, spec.cwd),
         ...(skills ? { pluginDirs: [skills.pluginDir] } : {}),
@@ -531,6 +535,8 @@ class TurnRecorder {
       await this.#db.insert(messages).values({
         conversationId: spec.conversationId,
         author: "system",
+        // De quem é a compactação: num grupo, cada agente tem a sessão dele (src/agents/person-thread.ts).
+        agentId: spec.agentRow.id,
         text: `${spec.agent.slug} compactou o contexto da conversa para continuar (o histórico na tela continua; ele guarda um resumo).`,
         meta: { notice: "compacted" },
       });

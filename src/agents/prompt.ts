@@ -24,6 +24,8 @@ export type PromptContext = {
   extra?: string;
   /** O modo do time (o MODO.md das skills do time), igual para todos os agentes. */
   teamMode?: string;
+  /** Depois de uma compactação: o que a pessoa escreveu até ela, palavra por palavra (person-thread.ts). */
+  personMessages?: string;
 };
 
 export async function buildSystemPrompt(
@@ -57,6 +59,7 @@ export function renderSystemPrompt(
     context.extra ? context.extra.trim() : "",
     files.aboutPerson ? tag("about_the_person", files.aboutPerson) : "",
     files.memory ? tag("memory", files.memory) : "",
+    context.personMessages ? tag("person_messages", context.personMessages) : "",
     context.neotermTools ? tag("neoterm_tools", toolsText(context.colleagues)) : "",
     tag("run_mode", runModeText(context.mode, context.readOnly)),
     tag("today", `Hoje é ${formatDate(context.now, context.timeZone)} (fuso ${context.timeZone}).`),
