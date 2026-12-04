@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { CLAUDE_BIN, NEOTERM_HOME } from "../config.ts";
 import { type Account, accountEnv } from "../accounts.ts";
-import { pushGateEnv } from "./push-gate.ts";
+import { pushGateEnv, shellQuote } from "./push-gate.ts";
 
 /*
  * Um turno de um agente é uma execução do Claude Code oficial em modo não interativo (`claude -p`),
@@ -45,6 +45,11 @@ export type ClaudeTurn = {
    * Sem isto, nenhum: só os servidores do --mcp-config (o do neoterm), como no revisor.
    */
   connectors?: readonly string[];
+  /**
+   * O que o resumo da compactação guarda (COMPACT_INSTRUCTIONS, src/agents/prompt.ts): vai pelo hook
+   * PreCompact (compactHook). Sem isto (o revisor), nenhum hook do neoterm.
+   */
+  compactInstructions?: string;
   signal?: AbortSignal;
 };
 
@@ -396,6 +401,19 @@ export class ClaudeError extends Error {
   }
 }
 
+/*
+ * O HOOK DA COMPACTAÇÃO. Antes de resumir a conversa, o Claude Code roda os hooks PreCompact e
+ * acrescenta a saída de cada um ao pedido de resumo ("Additional Instructions"), sem os espaços das
+ * pontas e truncada em 10 mil caracteres (as instruções têm uns mil). Sem matcher, o hook
+ * vale para a compactação automática e para o /compact. Ele se soma aos hooks PreCompact da pasta, que
+ * continuam rodando, e as saídas de todos vão juntas. O texto vai no próprio comando, sem arquivo: o
+ * printf é do shell e não falha. Conferido em 04/12/2026, no Claude Code 2.1.335, num `claude -p` com
+ * /compact.
+ */
+export function compactHook(instructions: string) {
+  return { PreCompact: [{ hooks: [{ type: "command", command: `printf '%s\\n' ${shellQuote(instructions)}` }] }] };
+}
+
 export function claudeArgs(turn: ClaudeTurn): string[] {
   const args = [
     "-p",
@@ -429,6 +447,8 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     "--setting-sources",
     "project",
   ];
+  // As --settings do turno somam-se às da pasta: o hook da compactação e a lista de permitidos.
+  const settings: Record<string, unknown> = turn.compactInstructions ? { hooks: compactHook(turn.compactInstructions) } : {};
   const connectors = turn.connectors ?? [];
   if (connectors.length === 0) {
     args.push("--strict-mcp-config");
@@ -436,11 +456,12 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     // Os conectores da conta só entram sem o --strict-mcp-config: aí a lista de permitidos é quem
     // barra o resto (AGENT_CONNECTORS). Os .mcp.json das pastas entrariam pelo endereço (um com o
     // Linear casa): saem pelo nome.
-    const allowed = [...(turn.mcp ? [turn.mcp.url] : []), ...connectors].map((serverUrl) => ({ serverUrl }));
+    settings.allowedMcpServers = [...(turn.mcp ? [turn.mcp.url] : []), ...connectors].map((serverUrl) => ({ serverUrl }));
     const folder = folderMcpServers(turn.cwd);
-    const settings = { allowedMcpServers: allowed, ...(folder.length > 0 ? { disabledMcpjsonServers: folder } : {}) };
-    args.push("--settings", JSON.stringify(settings), "--disallowedTools", DENIED_CONNECTOR_TOOLS.join(","));
+    if (folder.length > 0) settings.disabledMcpjsonServers = folder;
+    args.push("--disallowedTools", DENIED_CONNECTOR_TOOLS.join(","));
   }
+  if (Object.keys(settings).length > 0) args.push("--settings", JSON.stringify(settings));
   if (turn.mcp) {
     args.push(
       "--mcp-config",

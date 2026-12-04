@@ -65,8 +65,9 @@ uma mensagem com mais de 4 mil entra cortada, e passando do total as mais antiga
 
 O neoterm também diz ao resumo o que guardar: um bloco "Estado para continuar", com as decisões e
 os motivos, as perguntas que o agente fez a você (com a numeração), os compromissos, o estado da
-tarefa (expectativa, revisão, commit) e os arquivos alterados. A cada compactação, o resumo novo
-copia esse bloco do anterior e o atualiza.
+tarefa (expectativa, revisão, commit) e os arquivos alterados. E pede que, a cada compactação, o
+resumo novo copie esse bloco do anterior e o atualize. O pedido vai por um hook PreCompact do Claude
+Code, que entra no pedido de resumo; os hooks PreCompact da pasta do projeto continuam valendo.
 
 ## Memória
 

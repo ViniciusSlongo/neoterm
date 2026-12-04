@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { eq } from "drizzle-orm";
+import { compactHookOutputs } from "./compact-hook.ts";
 import { argOf, fakeCalls, HOME, makeAgent, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { followups, messages, routines, runs, attention } = await import("../src/db/schema.ts");
 const { FATIGUE_LIMIT } = await import("../src/routines/runner.ts");
 const { MAX_ENABLED } = await import("../src/routines/store.ts");
 const { Scheduler } = await import("../src/routines/scheduler.ts");
+const { COMPACT_INSTRUCTIONS } = await import("../src/agents/prompt.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -137,7 +139,7 @@ describe("o relógio", () => {
     assert.equal(body.messages[0]?.meta.routineTitle, "resumo");
     const call = fakeCalls().filter((entry) => entry.agent === "Relógio").at(-1)!;
     assert.match(call.system, /Ninguém está acompanhando/);
-    assert.match(call.system, /<compact_instructions>\n## Compact Instructions\n/);
+    assert.deepEqual(compactHookOutputs(call.args), [`${COMPACT_INSTRUCTIONS}\n`], "a rotina também leva o hook da compactação");
     assert.match(call.prompt, /^\[Rotina resumo · todo dia 09:00\]/);
     const next = (await routineRow(routine.id)).nextRunAt;
     assert.ok(next.getTime() > Date.now(), "a marca andou para a próxima vez");

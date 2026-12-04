@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { compactHookOutputs } from "./compact-hook.ts";
 import { argOf, fakeCalls, makeAgent, setScript, startNeoterm, type TestNeoterm } from "./harness.ts";
 
 const { contextUsage } = await import("../src/runner/claude.ts");
+const { COMPACT_INSTRUCTIONS } = await import("../src/agents/prompt.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -35,7 +37,9 @@ describe("contexto da sessão", () => {
     await t.neoterm.chat("longo", "de novo");
     const call = fakeCalls().filter((entry) => entry.agent === "longo").at(-1)!;
     assert.equal(argOf(call, "--autocompact"), "auto");
-    assert.match(call.system, /<compact_instructions>\n## Compact Instructions\n/);
+    // O que o resumo guarda vai pelo hook PreCompact, não pelo prompt de sistema.
+    assert.deepEqual(compactHookOutputs(call.args), [`${COMPACT_INSTRUCTIONS}\n`]);
+    assert.doesNotMatch(call.system, /Estado para continuar/);
     const replies = (await messagesOf()).filter((message) => message.author === "agent");
     assert.deepEqual(replies.map((message) => message.meta.context?.window), [200000, 200000]);
     assert.ok(replies[1]!.meta.context!.used > replies[0]!.meta.context!.used);

@@ -13,6 +13,8 @@ import {
   stderrNoise,
   toEvents,
 } from "../src/runner/claude.ts";
+import { COMPACT_INSTRUCTIONS } from "../src/agents/prompt.ts";
+import { compactHookOutputs } from "./compact-hook.ts";
 
 const cwd = "/home/x/agente/workspace";
 
@@ -209,6 +211,28 @@ describe("argumentos do claude", () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(links, { recursive: true, force: true });
     }
+  });
+
+  it("com as instruções da compactação: um hook PreCompact nas --settings, que imprime o texto exato", () => {
+    // Aspas simples, $, crase, barra, % e quebra de linha passam pelo shell sem mudar.
+    const text = "Linha 1: 'aspas', \"duplas\", $HOME, `crase`, \\n literal e 100%s.\nLinha 2.";
+    const strict = claudeArgs({ ...base, resume: false, compactInstructions: text });
+    assert.ok(strict.includes("--strict-mcp-config"), "sem conectores, continua sem eles");
+    assert.deepEqual(Object.keys(JSON.parse(strict[strict.indexOf("--settings") + 1]!)), ["hooks"]);
+    assert.deepEqual(compactHookOutputs(strict), [`${text}\n`]);
+    assert.deepEqual(compactHookOutputs(claudeArgs({ ...base, resume: false, compactInstructions: COMPACT_INSTRUCTIONS })), [`${COMPACT_INSTRUCTIONS}\n`]);
+
+    // Com o Linear, as --settings levam o hook e a lista de permitidos juntos.
+    const mcp = { url: "http://127.0.0.1:4777/mcp", token: "a".repeat(48) };
+    const linear = claudeArgs({ ...base, resume: false, mcp, connectors: AGENT_CONNECTORS, compactInstructions: text });
+    assert.equal(linear.filter((arg) => arg === "--settings").length, 1);
+    const settings = JSON.parse(linear[linear.indexOf("--settings") + 1]!) as Record<string, unknown>;
+    assert.deepEqual(settings.allowedMcpServers, [{ serverUrl: "http://127.0.0.1:4777/mcp" }, { serverUrl: "https://mcp.linear.app/*" }]);
+    assert.deepEqual(compactHookOutputs(linear), [`${text}\n`]);
+    assert.deepEqual(linear.slice(linear.indexOf("--disallowedTools"), linear.indexOf("--disallowedTools") + 2), ["--disallowedTools", DENIED_CONNECTOR_TOOLS.join(",")]);
+
+    // Sem as instruções (o revisor), nenhum hook.
+    assert.deepEqual(compactHookOutputs(claudeArgs({ ...base, resume: false, mcp, connectors: AGENT_CONNECTORS })), []);
   });
 
   it("o erro de um turno que caiu não traz o aviso dos conectores barrados", () => {

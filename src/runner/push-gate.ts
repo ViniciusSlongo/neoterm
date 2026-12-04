@@ -52,8 +52,8 @@ export function pushGateEnv(env: NodeJS.ProcessEnv, motor: string): Record<strin
   };
 }
 
-/** Entre aspas simples, para o shell com que o git roda o hook. */
-function shellQuote(value: string): string {
+/** Entre aspas simples, para um shell POSIX: o com que o git roda o hook, e o dos hooks do Claude Code. */
+export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 

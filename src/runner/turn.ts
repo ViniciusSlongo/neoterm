@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { type AgentDefinition, listAgents } from "../agents/identity.ts";
 import { loadPersonThread, renderPersonThread } from "../agents/person-thread.ts";
-import { buildSystemPrompt, type RunMode } from "../agents/prompt.ts";
+import { buildSystemPrompt, COMPACT_INSTRUCTIONS, type RunMode } from "../agents/prompt.ts";
 import { readSettings } from "../config.ts";
 import { teamSkills } from "../skills.ts";
 import { type Database, errorMessage } from "../db/client.ts";
@@ -243,6 +243,8 @@ export class TurnEngine {
         ...(token && mcpUrl ? { mcp: { url: mcpUrl, token } } : {}),
         // O Linear da conta em uso, para todo agente (src/runner/claude.ts, AGENT_CONNECTORS).
         connectors: AGENT_CONNECTORS,
+        // O que o resumo guarda quando o Claude Code compacta: vai pelo hook PreCompact.
+        compactInstructions: COMPACT_INSTRUCTIONS,
         input,
         account,
       };

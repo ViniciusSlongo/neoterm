@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AgentProblem, agentTemplate, parseAgentFile, splitFrontmatter } from "../src/agents/identity.ts";
-import { renderSystemPrompt } from "../src/agents/prompt.ts";
+import { COMPACT_INSTRUCTIONS, renderSystemPrompt } from "../src/agents/prompt.ts";
 import { extraDirs } from "../src/runner/turn.ts";
 
 describe("AGENT.md", () => {
@@ -72,12 +72,14 @@ describe("pastas e prompt", () => {
     assert.doesNotMatch(prompt, /request_access|ferramentas de trabalho:/);
   });
 
-  it("diz ao resumo da compactação o que guardar, e para copiar o que continua valendo", () => {
+  it("as instruções da compactação pedem o bloco e para copiar o que continua valendo; não vão no prompt de sistema", () => {
+    assert.match(COMPACT_INSTRUCTIONS, /^Comece a seção "7\. Pending Tasks" do resumo por um bloco com o título exato "Estado para continuar", com estas cinco linhas, nesta ordem/);
+    const items = COMPACT_INSTRUCTIONS.split("\n").filter((line) => line.startsWith("- "));
+    assert.deepEqual(items.map((line) => line.slice(0, line.indexOf(":") + 1)), ["- Decisões:", "- Perguntas:", "- Compromissos:", "- Estado da tarefa:", "- Arquivos:"]);
+    assert.match(COMPACT_INSTRUCTIONS, /copie do bloco dele o que continua valendo e atualize o resto/);
+    assert.ok(COMPACT_INSTRUCTIONS.length < 10_000, "o Claude Code trunca a saída do hook em 10 mil caracteres");
+    // Vão pelo hook PreCompact (src/runner/claude.ts): no prompt de sistema, eram seguidas só às vezes.
     const prompt = renderSystemPrompt(agent, { mode: "interactive", now: new Date("2026-11-25T12:00:00Z"), timeZone: "America/Sao_Paulo" }, {});
-    const section = /<compact_instructions>\n## Compact Instructions\n([\s\S]*?)\n<\/compact_instructions>/.exec(prompt)?.[1];
-    assert.ok(section, "a seção entra no prompt");
-    assert.match(section, /Pending Tasks\), escreva um bloco "Estado para continuar"/);
-    for (const item of ["- Decisões:", "- Perguntas:", "- Compromissos:", "- Estado da tarefa", "- Arquivos:"]) assert.ok(section.includes(item), item);
-    assert.match(section, /copie desse bloco o que continua valendo/);
+    assert.doesNotMatch(prompt, /compact_instructions|Compact Instructions|Estado para continuar/);
   });
 });

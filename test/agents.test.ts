@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { compactHookOutputs } from "./compact-hook.ts";
 import { argOf, FAKE_STATE, fakeCalls, HOME, makeAgent, makeFolder, ROOT, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { isAgentSlug, REVIEWER_NAME } = await import("../src/agents/identity.ts");
 const { reviewerSlug } = await import("../src/review/reviews.ts");
+const { COMPACT_INSTRUCTIONS } = await import("../src/agents/prompt.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -418,8 +420,11 @@ describe("o Linear nos agentes", () => {
     assert.equal((await t.api("/groups/linear-grupo/messages", { body: { text: "@linear2, olha as issues" } })).status, 202);
     await waitFor(() => fakeCalls().slice(calls).some((call) => call.agent === "Linear2"), 20_000);
     await waitFor(async () => !(await t.neoterm.state()).groups.find((group) => group.slug === "linear-grupo")?.busy, 20_000);
-    const group = connectorsOf(fakeCalls().slice(calls).find((call) => call.agent === "Linear2")!);
+    const groupCall = fakeCalls().slice(calls).find((call) => call.agent === "Linear2")!;
+    const group = connectorsOf(groupCall);
     assert.equal(group.strict, false);
+    // As --settings do grupo levam também o hook da compactação.
+    assert.deepEqual(compactHookOutputs(groupCall.args), [`${COMPACT_INSTRUCTIONS}\n`]);
     assert.deepEqual(group.allowed, [{ serverUrl: group.neoterm }, { serverUrl: "https://mcp.linear.app/*" }]);
     assert.deepEqual(group.denied, DENIED);
   });

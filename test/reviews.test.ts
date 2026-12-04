@@ -90,7 +90,7 @@ describe("pedir revisão", () => {
     assert.equal(argOf(reviewer, "--mcp-config"), undefined, "sem as ferramentas do neoterm");
     // Nem os conectores da conta (o Linear é dos agentes): só o que o revisor já usa.
     assert.ok(reviewer.args.includes("--strict-mcp-config"), "sem conectores");
-    assert.equal(argOf(reviewer, "--settings"), undefined);
+    assert.equal(argOf(reviewer, "--settings"), undefined, "nem o hook da compactação");
     assert.equal(argOf(reviewer, "--disallowedTools"), undefined);
     session = argOf(reviewer, "--session-id");
     assert.ok(session);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { compactHookOutputs } from "./compact-hook.ts";
 import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
 const { consults, messages, routines } = await import("../src/db/schema.ts");
@@ -9,6 +10,7 @@ const { ASK_WAIT_MS } = await import("../src/agents/ask.ts");
 const { getGroup } = await import("../src/groups/store.ts");
 const { scheduleFollowup } = await import("../src/routines/followups.ts");
 const { findAgentRow } = await import("../src/store/conversations.ts");
+const { COMPACT_INSTRUCTIONS } = await import("../src/agents/prompt.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -42,6 +44,8 @@ describe("um agente consulta outro (ask_agent)", () => {
     const biaCall = lastCall("bia");
     assert.match(biaCall.prompt, /ana, outro agente do neoterm, te consulta/);
     assert.doesNotMatch(biaCall.system, /ask_agent/);
+    // A consulta também leva o hook da compactação.
+    assert.deepEqual(compactHookOutputs(biaCall.args), [`${COMPACT_INSTRUCTIONS}\n`]);
     // ana sabe quem pode consultar.
     assert.match(lastCall("ana").system, /ask_agent: .*bia \(Função de bia\)/);
     assert.doesNotMatch(lastCall("ana").system, /ask_agent: .*ana \(/);

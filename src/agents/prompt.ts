@@ -61,7 +61,6 @@ export function renderSystemPrompt(
     files.memory ? tag("memory", files.memory) : "",
     context.personMessages ? tag("person_messages", context.personMessages) : "",
     context.neotermTools ? tag("neoterm_tools", toolsText(context.colleagues)) : "",
-    tag("compact_instructions", COMPACT_INSTRUCTIONS),
     tag("run_mode", runModeText(context.mode, context.readOnly)),
     tag("today", `Hoje é ${formatDate(context.now, context.timeZone)} (fuso ${context.timeZone}).`),
   ];
@@ -70,23 +69,28 @@ export function renderSystemPrompt(
 
 /*
  * O QUE O RESUMO DA COMPACTAÇÃO GUARDA. O resumo do Claude Code é feito para código e reescreve o
- * resumo anterior a cada compactação: perde decisões, perguntas numeradas e o estado da tarefa. O
- * resumidor segue uma seção "Compact Instructions" que ache no contexto (conferido em 04/12/2026, no
- * Claude Code 2.1.335, num `claude -p` com /compact), então ela vai no prompt de todo turno. Dentro
- * de "Pending Tasks", porque o resumo é escrito em partes, e só uma delas escreve essa seção: o bloco
- * sai uma vez. Copiar o que continua valendo, em vez de resumir de novo, é o que mais preserva de uma
- * compactação para a outra (Factory, "anchored iterative summarization").
+ * resumo anterior a cada compactação: perde decisões, perguntas numeradas e o estado da tarefa.
+ *
+ * Estas instruções não vão no prompt de sistema: vão pelo hook PreCompact de todo turno de agente
+ * (src/runner/claude.ts), cuja saída o Claude Code acrescenta ao próprio pedido de resumo, como
+ * "Additional Instructions". No prompt de sistema, elas eram só contexto: o pedido de resumo diz apenas
+ * que pode haver instruções lá. Medido em 04/12/2026, no Claude Code 2.1.335 com o Haiku, em 5
+ * conversas com duas compactações (/compact) cada: com a seção no prompt de sistema, o bloco saiu em 5
+ * dos 10 resumos; pelo hook, nos 10. O modelo ainda pode deixar de seguir.
+ *
+ * O bloco abre "7. Pending Tasks" para ter um lugar certo no resumo: nos 10 resumos medidos, ele saiu
+ * uma vez só, em 9 nesse lugar. Copiar o que continua valendo, em vez de resumir de novo, é o que mais
+ * preserva de uma compactação para a outra (Factory, "anchored iterative summarization").
  */
 export const COMPACT_INSTRUCTIONS = [
-  "## Compact Instructions",
-  "Isto vale só quando o Claude Code resumir esta conversa para compactá-la.",
-  'Na seção de tarefas pendentes do resumo (Pending Tasks), escreva um bloco "Estado para continuar", com:',
+  'Comece a seção "7. Pending Tasks" do resumo por um bloco com o título exato "Estado para continuar", com estas cinco linhas, nesta ordem (linha sem conteúdo fica com "nenhum"):',
   "- Decisões: o que ficou decidido, por quê e quem decidiu (a pessoa, você, a revisão).",
   "- Perguntas: as que você fez à pessoa e ela ainda não respondeu, com a numeração que você usou. As respondidas viram decisão, com a pergunta e a resposta.",
   "- Compromissos: o que você disse que faria, para quem e quando.",
-  "- Estado da tarefa, quando houver: expectativa (número e versão), revisão (rodada e veredito), commit, branch ou worktree, push e deploy.",
+  "- Estado da tarefa: expectativa (número e versão), revisão (rodada e veredito), commit, branch ou worktree, push e deploy.",
   "- Arquivos: cada arquivo criado ou alterado, com o caminho completo e o que mudou.",
-  "Se a conversa já começou de um resumo anterior, copie desse bloco o que continua valendo e atualize o resto; não resuma de novo o que já estava resumido. Escreva números, nomes, caminhos e commits exatamente como estão.",
+  "Depois do bloco, a seção segue com as tarefas pendentes, como de costume; as outras seções do resumo não mudam.",
+  "Se a conversa já começou de um resumo anterior, copie do bloco dele o que continua valendo e atualize o resto; não resuma de novo o que já estava resumido. Escreva números, nomes, caminhos e commits exatamente como estão.",
 ].join("\n");
 
 function workspaceText(agent: AgentDefinition): string {
