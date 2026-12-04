@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
@@ -96,11 +96,24 @@ describe("a conta de uma compactação", () => {
     assert.deepEqual([second.counted, second.inSummary, second.withBlock], [5, 1, 5]);
   });
 
-  it("com o bloco, conta as mais novas que cabem no teto e as citadas no resumo", () => {
+  it("a citação é o começo de 40 caracteres: com os 40 no resumo conta, com 39 não", () => {
+    const quoted = "a primeira mensagem tem quarenta letras e depois segue sem estar no resumo";
+    const partial = "a segunda mensagem aparece no resumo so ate a letra trinta e nove";
+    const count = countCompaction([{ at: at(0), text: quoted }, { at: at(1), text: partial }], {
+      at: at(10),
+      trigger: "auto",
+      summary: `- ${quoted.slice(0, 40)}|\n- ${partial.slice(0, 39)}|`,
+    });
+    assert.deepEqual([count.counted, count.inSummary], [2, 1]);
+  });
+
+  it("com o bloco, conta as mais novas que cabiam no teto na hora da compactação e as citadas no resumo", () => {
     const long = Array.from({ length: 20 }, (_, index) => ({ at: at(index), text: `${index} ${"y".repeat(4_500)}` }));
+    // As de depois da compactação não entram no bloco daquela compactação, nem tiram as de antes dele.
+    const later = Array.from({ length: 5 }, (_, index) => ({ at: at(40 + index), text: `depois ${index} ${"w".repeat(4_500)}` }));
     const { omitted } = selectPersonThread(long);
     assert.ok(omitted > 1, "o teto deixa algumas de fora");
-    const count = countCompaction(long, { at: at(30), trigger: "auto", summary: long[0]!.text.slice(0, 60) });
+    const count = countCompaction([...long, ...later], { at: at(30), trigger: "auto", summary: long[0]!.text.slice(0, 60) });
     assert.deepEqual([count.counted, count.inSummary, count.withBlock], [20, 1, 20 - omitted + 1]);
   });
 });
@@ -198,5 +211,60 @@ describe("as compactações de cada agente, pelo motor", () => {
     assert.equal(title, `medido · sessão ${SESSION.slice(0, 8)}`);
     assert.match(first!, new RegExp(`^  \\d\\d/\\d\\d/\\d{4} \\d\\d:\\d\\d · 367\\.000 tokens · resumo de ${SUMMARY_1.length} caracteres · da pessoa, 3: 2 no resumo \\(67%\\), 3 com o bloco \\(100%\\)$`));
     assert.match(second!, / · 120\.000 tokens · resumo de \d+ caracteres · da pessoa, 5: 1 no resumo \(20%\), 5 com o bloco \(100%\)$/);
+  });
+});
+
+describe("a sonda, com um claude de mentira", () => {
+  const fake = fileURLToPath(new URL("./fixtures/fake-claude-probe.mjs", import.meta.url));
+  const scratch = join(ROOT, "sonda-tmp");
+  const projects = join(CLAUDE_HOME, "projects");
+  // Uma pasta de outra sonda, que não é desta rodada: fica.
+  const other = join(projects, "-tmp-neoterm-sonda-velha-1");
+
+  before(() => {
+    mkdirSync(scratch, { recursive: true });
+    mkdirSync(other, { recursive: true });
+  });
+
+  const probe = (env: Record<string, string> = {}) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      const child = spawn(process.execPath, [MAIN, "compactions", "--probe"], {
+        env: { ...process.env, NO_COLOR: "1", NEOTERM_CLAUDE_BIN: fake, TMPDIR: scratch, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+      child.once("close", (code) => resolve({ code, out }));
+    });
+  /** O que sobrou da sonda: a pasta do projeto em ~/.claude/projects e a pasta temporária. */
+  const leftovers = () => ({
+    projects: readdirSync(projects).filter((name) => name.includes("neoterm-sonda-") && join(projects, name) !== other),
+    scratch: readdirSync(scratch).filter((name) => !name.endsWith(".md")),
+  });
+
+  it("confere os dois resumos e apaga a sessão e a pasta do projeto", async () => {
+    const run = await probe();
+    assert.equal(run.code, 0, run.out);
+    assert.match(run.out, /resumo 2: [\d.]+ caracteres/);
+    assert.match(run.out, /tudo nos dois resumos/);
+    assert.deepEqual(leftovers(), { projects: [], scratch: [] });
+    assert.ok(existsSync(other), "a pasta de outra sonda fica");
+  });
+
+  it("com um turno que falha no meio, também apaga tudo", async () => {
+    const run = await probe({ FAKE_PROBE_FAIL_AT: "3" });
+    assert.equal(run.code, 1, run.out);
+    assert.match(run.out, /o claude não respondeu a "Estado: expectativa 113.*erro de mentira no turno/);
+    assert.deepEqual(leftovers(), { projects: [], scratch: [] });
+    assert.ok(existsSync(other), "a pasta de outra sonda fica");
+  });
+
+  it("com a pasta do projeto num nome que ela não reconhece, apaga ao menos o arquivo da sessão", async () => {
+    const renamed = join(projects, "-pasta-com-outro-nome");
+    const run = await probe({ FAKE_PROBE_PROJECT: "-pasta-com-outro-nome" });
+    assert.equal(run.code, 0, run.out);
+    assert.deepEqual(readdirSync(renamed), ["memory"], "a pasta fica, mas sem a sessão");
+    assert.deepEqual(leftovers(), { projects: [], scratch: [] });
   });
 });

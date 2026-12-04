@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { sharedSessions } from "../accounts.ts";
 import { readCompactions, sessionFile } from "../agents/compactions.ts";
 import { COMPACT_INSTRUCTIONS } from "../agents/prompt.ts";
@@ -71,7 +71,6 @@ export async function probeCompaction(): Promise<number> {
     }
     const file = session ? await sessionFile(sharedSessions(), session) : undefined;
     const summaries = file ? (await readCompactions(file)).map((compaction) => compaction.summary) : [];
-    if (file) await rm(file, { force: true });
     if (summaries.length !== 2) {
       console.error(fail(`esperava 2 resumos na sessão, achei ${summaries.length}`));
       return 1;
@@ -94,5 +93,22 @@ export async function probeCompaction(): Promise<number> {
     return missing === 0 ? 0 : 1;
   } finally {
     rmSync(folder, { recursive: true, force: true });
+    await removeSession(folder, session);
+  }
+}
+
+/**
+ * O que o Claude Code criou para a sonda, mesmo quando um turno falha no meio: o arquivo da sessão, pelo
+ * id, e a pasta do projeto em ~/.claude/projects, que tem o caminho da pasta de trabalho no nome
+ * (`/private/var/…/neoterm-sonda-8A8cVT` vira `-private-var-…-neoterm-sonda-8A8cVT`) e uma memory/
+ * vazia dentro. Só sai a pasta cujo nome termina com o da pasta temporária, que o mkdtemp faz único.
+ */
+async function removeSession(folder: string, session: string | undefined): Promise<void> {
+  const projects = sharedSessions();
+  const file = session ? await sessionFile(projects, session) : undefined;
+  if (file) await rm(file, { force: true });
+  const suffix = `-${basename(folder)}`;
+  for (const name of await readdir(projects).catch(() => [] as string[])) {
+    if (name.endsWith(suffix)) await rm(join(projects, name), { recursive: true, force: true });
   }
 }
