@@ -25,7 +25,7 @@ const AUTHORS: Record<HistoryAuthor, MessageAuthor> = { pessoa: "person", agente
 type Row = { id: string; author: MessageAuthor; text: string; createdAt: Date; slug: string | null };
 
 /** Sem maiúsculas nem acentos: "Decisão" e "decisao" são a mesma palavra. */
-const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+export const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 export async function searchHistory(
   db: Database,

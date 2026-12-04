@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { chatWithAgent, injectIntoChat } from "../agents/chat.ts";
+import { compactionReports } from "../agents/compactions.ts";
 import {
   AgentNotFound,
   AgentProblem,
@@ -17,7 +18,7 @@ import { planReset, removeAgent, reset, setPaused } from "../agents/lifecycle.ts
 import { NOTES_MAX_LENGTH, readNotes, writeNotes } from "../agents/notes.ts";
 import { Neoterm } from "../app.ts";
 import { resolveAttention } from "../attention.ts";
-import { AccountRefused } from "../accounts.ts";
+import { AccountRefused, sharedSessions } from "../accounts.ts";
 import { DAEMON_PORT, readSettings, writeSettings } from "../config.ts";
 import { listIntegrations } from "../integrations.ts";
 import { agentProcesses, stopProcesses } from "../processes.ts";
@@ -149,6 +150,13 @@ export function createApp(neoterm: Neoterm): Hono {
   app.get("/health", (c) => c.json({ ok: true }));
   app.get("/state", async (c) => c.json(await neoterm.state()));
   app.get("/dashboard", async (c) => c.json(await neoterm.dashboard()));
+  // As compactações de cada agente (ou de um) e quanto do que a pessoa escreveu sobrou nelas.
+  app.get("/compactions", async (c) => {
+    const slug = c.req.query("agent");
+    const row = slug ? await findAgentRow(db, (await loadAgent(slug)).slug) : undefined;
+    const reports = slug && !row ? [] : await compactionReports(db, sharedSessions(), row?.id);
+    return c.json({ timezone: (await readSettings()).timezone, reports });
+  });
   // As preferências: a cor da interface e o modelo padrão dos agentes.
   app.get("/settings", async (c) => c.json(await readSettings()));
   // As contas do Claude (src/accounts.ts): a lista, e a troca. Entrar numa conta nova é no terminal

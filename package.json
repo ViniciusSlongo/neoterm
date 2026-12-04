@@ -16,7 +16,8 @@
     "daemon": "node src/cli/main.ts daemon",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "probe:compaction": "node src/cli/main.ts compactions --probe"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

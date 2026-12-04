@@ -82,6 +82,14 @@ O que o resumo cortou continua no neoterm. O agente procura nas mensagens antiga
 fica na conversa em que ele está (num grupo, no grupo). É assim que ele lê inteira uma mensagem que
 entrou cortada no bloco, ou uma das mais antigas, que ficaram de fora.
 
+Para medir o que sobra, `neoterm compactions [agente]` lista as compactações da sessão de cada
+conversa. Para cada uma, mostra quantas das suas mensagens até ali o resumo cita e quantas o agente
+tem contando o bloco. Uma mensagem conta como citada quando os 40 primeiros caracteres dela estão
+no resumo; as com menos de 20 caracteres ("ok", "sim") ficam fora da conta.
+`neoterm compactions --probe` faz uma conversa curta com o Claude Code de verdade, compacta duas vezes e
+confere o "Estado para continuar" nos dois resumos. Serve para ver se uma versão nova do Claude Code
+ainda segue as instruções.
+
 ## Memória
 
 O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça na conversa:

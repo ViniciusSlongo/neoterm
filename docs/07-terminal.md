@@ -20,6 +20,8 @@ neoterm agent reset analista [--yes]
 neoterm agent delete analista [--yes]
 neoterm ask analista "quanto entrou hoje?"
 neoterm history analista
+neoterm compactions [analista]   # o que sobrou das suas mensagens a cada compactação
+neoterm compactions --probe      # confere o resumo do Claude Code de verdade (umas 10 chamadas ao Haiku)
 ```
 
 ## Rotinas

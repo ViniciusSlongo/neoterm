@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { AGENT_FILE } from "../agents/identity.ts";
+import { stamp } from "../agents/person-thread.ts";
 import { absolutePath } from "../config.ts";
 import type { MessageMeta, MessagePart } from "../db/schema.ts";
 import type { NeotermEvent, TurnEvent } from "../events.ts";
@@ -26,6 +27,8 @@ ${muted("agentes")}
   neoterm agent delete <nome> [--yes]   manda para ~/.neoterm/trash
   neoterm ask <agente> <mensagem>
   neoterm history <agente|#grupo> [--limit n]
+  neoterm compactions [agente]          o que sobrou das suas mensagens a cada compactação
+  neoterm compactions --probe           confere o resumo do Claude Code de verdade (umas 10 chamadas ao Haiku)
 
 ${muted("rotinas")}
   neoterm routines [agente]
@@ -88,6 +91,8 @@ async function main(argv: string[]): Promise<number> {
       return askCommand(rest);
     case "history":
       return historyCommand(rest);
+    case "compactions":
+      return compactionsCommand(rest);
     case "routines":
       return routinesCommand(rest[0]);
     case "routine":
@@ -301,6 +306,32 @@ async function historyCommand(args: string[]): Promise<number> {
   if (messages.length === 0) console.log(muted("conversa vazia"));
   for (const message of messages) renderMessage(message);
   console.log();
+  return 0;
+}
+
+type CompactionView = { at: string; trigger: string; preTokens?: number; summaryChars: number; counted: number; inSummary: number; withBlock: number };
+type CompactionReportView = { agent: string; group?: string; session: string; missing?: true; compactions: CompactionView[] };
+
+/** As compactações de cada agente, e quantas das suas mensagens ficaram no resumo e com o bloco. */
+async function compactionsCommand(args: string[]): Promise<number> {
+  const { positionals, values } = parseArgs({ args, allowPositionals: true, options: { probe: { type: "boolean", default: false } } });
+  if (values.probe) return (await import("./probe-compaction.ts")).probeCompaction();
+  const [agent] = positionals;
+  const { timezone, reports } = await getJson<{ timezone: string; reports: CompactionReportView[] }>(
+    `/compactions${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
+  );
+  if (reports.length === 0) console.log(muted("nenhuma conversa com sessão do Claude Code"));
+  const share = (part: number, whole: number) => (whole === 0 ? "—" : `${Math.round((100 * part) / whole)}%`);
+  for (const report of reports) {
+    console.log(`${bold(report.agent)}${report.group ? ` no #${report.group}` : ""} ${muted(`· sessão ${report.session.slice(0, 8)}`)}`);
+    if (report.missing) console.log(`  ${muted("a sessão não está nas pastas do Claude Code")}`);
+    else if (report.compactions.length === 0) console.log(`  ${muted("sem compactação")}`);
+    for (const compaction of report.compactions) {
+      const tokens = compaction.preTokens === undefined ? "" : ` · ${compaction.preTokens.toLocaleString("pt-BR")} tokens`;
+      const said = `da pessoa, ${compaction.counted}: ${compaction.inSummary} no resumo (${share(compaction.inSummary, compaction.counted)}), ${compaction.withBlock} com o bloco (${share(compaction.withBlock, compaction.counted)})`;
+      console.log(`  ${stamp(new Date(compaction.at), timezone)}${tokens} · resumo de ${compaction.summaryChars.toLocaleString("pt-BR")} caracteres · ${said}`);
+    }
+  }
   return 0;
 }
 
