@@ -35,6 +35,7 @@ describe("contexto da sessão", () => {
     await t.neoterm.chat("longo", "de novo");
     const call = fakeCalls().filter((entry) => entry.agent === "longo").at(-1)!;
     assert.equal(argOf(call, "--autocompact"), "auto");
+    assert.match(call.system, /<compact_instructions>\n## Compact Instructions\n/);
     const replies = (await messagesOf()).filter((message) => message.author === "agent");
     assert.deepEqual(replies.map((message) => message.meta.context?.window), [200000, 200000]);
     assert.ok(replies[1]!.meta.context!.used > replies[0]!.meta.context!.used);

@@ -63,6 +63,11 @@ O resumo perde detalhes, mais a cada compactação. Por isso, depois de compacta
 novo, palavra por palavra, tudo o que você escreveu na conversa até ali. Cabem 60 mil caracteres:
 uma mensagem com mais de 4 mil entra cortada, e passando do total as mais antigas ficam de fora.
 
+O neoterm também diz ao resumo o que guardar: um bloco "Estado para continuar", com as decisões e
+os motivos, as perguntas que o agente fez a você (com a numeração), os compromissos, o estado da
+tarefa (expectativa, revisão, commit) e os arquivos alterados. A cada compactação, o resumo novo
+copia esse bloco do anterior e o atualiza.
+
 ## Memória
 
 O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça na conversa:

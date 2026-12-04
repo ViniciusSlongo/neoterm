@@ -137,6 +137,7 @@ describe("o relógio", () => {
     assert.equal(body.messages[0]?.meta.routineTitle, "resumo");
     const call = fakeCalls().filter((entry) => entry.agent === "Relógio").at(-1)!;
     assert.match(call.system, /Ninguém está acompanhando/);
+    assert.match(call.system, /<compact_instructions>\n## Compact Instructions\n/);
     assert.match(call.prompt, /^\[Rotina resumo · todo dia 09:00\]/);
     const next = (await routineRow(routine.id)).nextRunAt;
     assert.ok(next.getTime() > Date.now(), "a marca andou para a próxima vez");

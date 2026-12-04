@@ -71,4 +71,13 @@ describe("pastas e prompt", () => {
     assert.match(prompt, /Ninguém está acompanhando/);
     assert.doesNotMatch(prompt, /request_access|ferramentas de trabalho:/);
   });
+
+  it("diz ao resumo da compactação o que guardar, e para copiar o que continua valendo", () => {
+    const prompt = renderSystemPrompt(agent, { mode: "interactive", now: new Date("2026-11-25T12:00:00Z"), timeZone: "America/Sao_Paulo" }, {});
+    const section = /<compact_instructions>\n## Compact Instructions\n([\s\S]*?)\n<\/compact_instructions>/.exec(prompt)?.[1];
+    assert.ok(section, "a seção entra no prompt");
+    assert.match(section, /Pending Tasks\), escreva um bloco "Estado para continuar"/);
+    for (const item of ["- Decisões:", "- Perguntas:", "- Compromissos:", "- Estado da tarefa", "- Arquivos:"]) assert.ok(section.includes(item), item);
+    assert.match(section, /copie desse bloco o que continua valendo/);
+  });
 });
