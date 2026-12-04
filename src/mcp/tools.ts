@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agentDir } from "../agents/identity.ts";
+import { HISTORY_LIMIT, HISTORY_MAX, type HistoryAuthor, readHistoryMessage, searchHistory } from "../agents/history.ts";
 import { forget, MemoryRefused, remember } from "../agents/memory.ts";
 import type { Database } from "../db/client.ts";
 import type { EventBus } from "../events.ts";
@@ -326,6 +327,33 @@ export function neotermTools(deps: {
           const result = await remember(agentDir(caller.slug), String(args.fact), now(), caller.timeZone);
           return `${result[0]?.toUpperCase()}${result.slice(1)}.`;
         }),
+    },
+    {
+      name: "search_history",
+      description:
+        "Procura nas mensagens antigas desta conversa, palavra por palavra: o que a pessoa disse, o que você respondeu e os avisos do neoterm. Use quando o resumo de uma compactação não tiver um detalhe. Com query, devolve as mais recentes que têm todas as palavras (sem ligar para maiúsculas nem acentos), cada uma com um id; com id, a mensagem inteira.",
+      schema: z.object({
+        query: z.string().optional().describe("As palavras a procurar; todas precisam estar na mensagem"),
+        id: z.string().optional().describe("O id de uma mensagem, como a busca mostra, para ler a mensagem inteira"),
+        author: z.enum(["pessoa", "agente", "neoterm"]).optional().describe("Só as mensagens deste autor"),
+        limit: z.number().int().min(1).max(HISTORY_MAX).optional().describe(`Quantas devolver (padrão ${HISTORY_LIMIT}, até ${HISTORY_MAX})`),
+      }),
+      run: async (caller, args) => {
+        const id = typeof args.id === "string" ? args.id.trim() : "";
+        const query = typeof args.query === "string" ? args.query.trim() : "";
+        if (id) return readHistoryMessage(db, caller.conversationId, id, caller.timeZone);
+        if (!query) throw new ToolRefusal("Não deu: mande query (as palavras a procurar) ou id (a mensagem a ler).");
+        return searchHistory(
+          db,
+          caller.conversationId,
+          {
+            query,
+            ...(typeof args.author === "string" ? { author: args.author as HistoryAuthor } : {}),
+            ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+          },
+          caller.timeZone,
+        );
+      },
     },
     {
       name: "forget",

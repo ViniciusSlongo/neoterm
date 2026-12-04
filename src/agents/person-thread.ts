@@ -48,11 +48,11 @@ export function renderPersonThread(thread: PersonThread, timeZone: string): stri
   const parts = [
     "O que a pessoa escreveu nesta conversa até a última compactação, palavra por palavra e em ordem. O resumo da conversa pode ter perdido parte disto; aqui está o original. Quando duas mensagens se contradizem, vale a mais recente, e o que ela disser daqui para frente vale mais que tudo aqui.",
   ];
-  if (thread.omitted === 1) parts.push("A mensagem mais antiga não coube aqui; ela está no histórico do neoterm.");
-  if (thread.omitted > 1) parts.push(`As ${thread.omitted} mensagens mais antigas não couberam aqui; elas estão no histórico do neoterm.`);
+  if (thread.omitted === 1) parts.push("A mensagem mais antiga não coube aqui; procure-a com search_history.");
+  if (thread.omitted > 1) parts.push(`As ${thread.omitted} mensagens mais antigas não couberam aqui; procure-as com search_history.`);
   for (const message of thread.messages) {
     const cut = message.cutFrom
-      ? `\n(… cortada aqui: a mensagem tem ${message.cutFrom.toLocaleString("pt-BR")} caracteres, e o texto inteiro está no histórico do neoterm.)`
+      ? `\n(… cortada aqui: a mensagem tem ${message.cutFrom.toLocaleString("pt-BR")} caracteres; o texto inteiro sai com search_history.)`
       : "";
     // Uma mensagem que traga o fecho da tag não fecha o bloco antes da hora.
     parts.push(`[${stamp(message.at, timeZone)}]\n${message.text.replaceAll("</person_messages>", "</ person_messages>")}${cut}`);
@@ -120,7 +120,7 @@ export async function firstTurnSince(db: Database, where: { conversationId: stri
 }
 
 /** dd/mm/aaaa hh:mm no fuso da pessoa. */
-function stamp(at: Date, timeZone: string): string {
+export function stamp(at: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("pt-BR", {
     timeZone,
     day: "2-digit",

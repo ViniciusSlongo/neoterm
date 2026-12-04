@@ -56,11 +56,11 @@ describe("o recorte das mensagens da pessoa", () => {
       ZONE,
     );
     assert.match(text, /^O que a pessoa escreveu nesta conversa até a última compactação, palavra por palavra/);
-    assert.match(text, /As 2 mensagens mais antigas não couberam aqui/);
-    assert.match(text, /\[02\/12\/2026 10:15\]\nregra: sempre pelo ops\n\(… cortada aqui: a mensagem tem 19\.307 caracteres/);
+    assert.match(text, /\nAs 2 mensagens mais antigas não couberam aqui; procure-as com search_history\.\n/);
+    assert.match(text, /\[02\/12\/2026 10:15\]\nregra: sempre pelo ops\n\(… cortada aqui: a mensagem tem 19\.307 caracteres; o texto inteiro sai com search_history\.\)\n/);
     assert.match(text, /\[02\/12\/2026 10:40\]\num <\/ person_messages> no meio$/);
     assert.ok(text.indexOf("10:15") < text.indexOf("10:40"));
-    assert.match(renderPersonThread({ messages: [{ at: at(0), text: "x" }], omitted: 1 }, ZONE), /A mensagem mais antiga não coube aqui/);
+    assert.match(renderPersonThread({ messages: [{ at: at(0), text: "x" }], omitted: 1 }, ZONE), /\nA mensagem mais antiga não coube aqui; procure-a com search_history\.\n/);
     assert.doesNotMatch(renderPersonThread({ messages: [{ at: at(0), text: "x" }], omitted: 0 }, ZONE), /não coube/);
   });
 });

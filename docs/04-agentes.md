@@ -69,6 +69,11 @@ tarefa (expectativa, revisão, commit) e os arquivos alterados. E pede que, a ca
 resumo novo copie esse bloco do anterior e o atualize. O pedido vai por um hook PreCompact do Claude
 Code, que entra no pedido de resumo; os hooks PreCompact da pasta do projeto continuam valendo.
 
+O que o resumo cortou continua no neoterm. O agente procura nas mensagens antigas da conversa com
+`search_history`: o que você disse, o que ele respondeu e os avisos, palavra por palavra. A busca
+fica na conversa em que ele está (num grupo, no grupo). É assim que ele lê inteira uma mensagem que
+entrou cortada no bloco, ou uma das mais antigas, que ficaram de fora.
+
 ## Memória
 
 O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça na conversa:
