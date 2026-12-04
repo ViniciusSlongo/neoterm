@@ -16,8 +16,18 @@ import { messages, runs } from "../db/schema.ts";
 
 /** Uma mensagem maior que isto entra cortada. */
 export const PERSON_MESSAGE_CHARS = 4_000;
-/** O bloco inteiro, perto de 15 mil tokens. Passando, as mensagens mais antigas ficam de fora. */
+/**
+ * O bloco escrito inteiro (cabeçalho, datas, notas e mensagens), perto de 15 mil tokens. Passando, as
+ * mensagens mais antigas ficam de fora.
+ */
 export const PERSON_THREAD_CHARS = 60_000;
+
+const HEADER =
+  "O que a pessoa escreveu nesta conversa até a última compactação, palavra por palavra e em ordem. O resumo da conversa pode ter perdido parte disto; aqui está o original. Quando duas mensagens se contradizem, vale a mais recente, e o que ela disser daqui para frente vale mais que tudo aqui.";
+/** Entre as partes do bloco. */
+const SEPARATOR = "\n\n";
+/** A data de cada mensagem tem sempre o mesmo tamanho: "[dd/mm/aaaa hh:mm]" e a quebra de linha. */
+const STAMP_SIZE = "[dd/mm/aaaa hh:mm]\n".length;
 
 export type PersonMessage = { at: Date; text: string };
 
@@ -27,37 +37,56 @@ export type PersonThread = {
   omitted: number;
 };
 
-/** Escolhe, das mais novas para as mais antigas, as que cabem; devolve em ordem. */
+/**
+ * Escolhe, das mais novas para as mais antigas, as que cabem; devolve em ordem. Conta o bloco como ele
+ * sai escrito: cada mensagem com a data, a separação e a nota do corte, e, enquanto sobra alguma mais
+ * antiga, a nota de quantas ficaram de fora.
+ */
 export function selectPersonThread(
   said: PersonMessage[],
   limits: { message: number; total: number } = { message: PERSON_MESSAGE_CHARS, total: PERSON_THREAD_CHARS },
 ): PersonThread {
   const kept: PersonThread["messages"] = [];
-  let used = 0;
+  let used = HEADER.length;
   for (let index = said.length - 1; index >= 0; index--) {
     const { at, text } = said[index]!;
-    const entry = text.length > limits.message ? { at, text: text.slice(0, limits.message), cutFrom: text.length } : { at, text };
-    if (used + entry.text.length > limits.total) return { messages: kept.reverse(), omitted: index + 1 };
-    used += entry.text.length;
+    const entry = text.length > limits.message ? { at, text: cutAt(text, limits.message), cutFrom: text.length } : { at, text };
+    const size = SEPARATOR.length + STAMP_SIZE + body(entry).length;
+    // Com esta, ficam de fora as `index` mais antigas que ela.
+    const note = index > 0 ? SEPARATOR.length + omittedNote(index).length : 0;
+    if (used + size + note > limits.total) return { messages: kept.reverse(), omitted: index + 1 };
+    used += size;
     kept.push(entry);
   }
   return { messages: kept.reverse(), omitted: 0 };
 }
 
 export function renderPersonThread(thread: PersonThread, timeZone: string): string {
-  const parts = [
-    "O que a pessoa escreveu nesta conversa até a última compactação, palavra por palavra e em ordem. O resumo da conversa pode ter perdido parte disto; aqui está o original. Quando duas mensagens se contradizem, vale a mais recente, e o que ela disser daqui para frente vale mais que tudo aqui.",
-  ];
-  if (thread.omitted === 1) parts.push("A mensagem mais antiga não coube aqui; procure-a com search_history.");
-  if (thread.omitted > 1) parts.push(`As ${thread.omitted} mensagens mais antigas não couberam aqui; procure-as com search_history.`);
-  for (const message of thread.messages) {
-    const cut = message.cutFrom
-      ? `\n(… cortada aqui: a mensagem tem ${message.cutFrom.toLocaleString("pt-BR")} caracteres; o texto inteiro sai com search_history.)`
-      : "";
-    // Uma mensagem que traga o fecho da tag não fecha o bloco antes da hora.
-    parts.push(`[${stamp(message.at, timeZone)}]\n${message.text.replaceAll("</person_messages>", "</ person_messages>")}${cut}`);
-  }
-  return parts.join("\n\n");
+  const parts = [HEADER];
+  if (thread.omitted > 0) parts.push(omittedNote(thread.omitted));
+  for (const message of thread.messages) parts.push(`[${stamp(message.at, timeZone)}]\n${body(message)}`);
+  return parts.join(SEPARATOR);
+}
+
+function omittedNote(count: number): string {
+  return count === 1
+    ? "A mensagem mais antiga não coube aqui; procure-a com search_history."
+    : `As ${count} mensagens mais antigas não couberam aqui; procure-as com search_history.`;
+}
+
+/** O texto de uma mensagem no bloco, com a nota do corte. */
+function body(message: PersonThread["messages"][number]): string {
+  const cut = message.cutFrom
+    ? `\n(… cortada aqui: a mensagem tem ${message.cutFrom.toLocaleString("pt-BR")} caracteres; o texto inteiro sai com search_history.)`
+    : "";
+  // Uma mensagem que traga o fecho da tag não fecha o bloco antes da hora.
+  return `${message.text.replaceAll("</person_messages>", "</ person_messages>")}${cut}`;
+}
+
+/** Os primeiros `size` caracteres, sem partir ao meio um emoji (um par substituto). */
+function cutAt(text: string, size: number): string {
+  const last = text.charCodeAt(size - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? size - 1 : size);
 }
 
 /**

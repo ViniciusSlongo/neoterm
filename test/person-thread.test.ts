@@ -5,7 +5,9 @@ import { after, before, describe, it } from "node:test";
 import { eq } from "drizzle-orm";
 import { fakeCalls, makeAgent, ROOT, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
-const { AFTER_COMPACTION_NOTICE, firstTurnSince, loadPersonThread, renderPersonThread, selectPersonThread } = await import("../src/agents/person-thread.ts");
+const { AFTER_COMPACTION_NOTICE, firstTurnSince, loadPersonThread, PERSON_MESSAGE_CHARS, PERSON_THREAD_CHARS, renderPersonThread, selectPersonThread } = await import(
+  "../src/agents/person-thread.ts"
+);
 const { agents, conversations, messages, runs } = await import("../src/db/schema.ts");
 
 let t: TestNeoterm;
@@ -29,19 +31,43 @@ describe("o recorte das mensagens da pessoa", () => {
 
   it("pega das mais novas para as mais antigas, corta a longa e conta as que ficaram de fora", () => {
     const said = [
-      { at: at(0), text: "aaaaa" },
+      { at: at(0), text: "a".repeat(100) },
       { at: at(1), text: "bbbbbbbbbbbb" },
       { at: at(2), text: "ccc" },
     ];
-    const thread = selectPersonThread(said, { message: 10, total: 15 });
-    assert.deepEqual(thread, {
+    const kept = {
       messages: [
         { at: at(1), text: "bbbbbbbbbb", cutFrom: 12 },
         { at: at(2), text: "ccc" },
       ],
       omitted: 1,
-    });
-    assert.deepEqual(selectPersonThread(said, { message: 20, total: 100 }).omitted, 0);
+    };
+    // O total conta o bloco escrito: com ele exato, as duas mais novas cabem; com um a menos, só a última.
+    const total = renderPersonThread(kept, ZONE).length;
+    assert.deepEqual(selectPersonThread(said, { message: 10, total }), kept);
+    assert.deepEqual(selectPersonThread(said, { message: 10, total: total - 1 }), { messages: [{ at: at(2), text: "ccc" }], omitted: 2 });
+    assert.equal(selectPersonThread(said, { message: 200, total: 100_000 }).omitted, 0);
+  });
+
+  it("o bloco escrito inteiro, com cabeçalho, datas e notas, fica no total", () => {
+    const short = Array.from({ length: 3_000 }, (_, index) => ({ at: at(index % 60), text: `mensagem ${index} ${"x".repeat(30)}` }));
+    const thread = selectPersonThread(short);
+    const size = renderPersonThread(thread, ZONE).length;
+    assert.ok(size <= PERSON_THREAD_CHARS && size >= PERSON_THREAD_CHARS - 200, `o bloco tem ${size} caracteres`);
+    assert.equal(thread.omitted + thread.messages.length, 3_000);
+    assert.equal(thread.messages.at(-1)?.text, short.at(-1)?.text, "entram as mais novas");
+
+    const long = Array.from({ length: 30 }, (_, index) => ({ at: at(index), text: `${index} ${"y".repeat(5_000)}` }));
+    const cut = selectPersonThread(long);
+    assert.ok(cut.omitted > 0 && cut.messages.every((message) => message.cutFrom !== undefined));
+    assert.ok(renderPersonThread(cut, ZONE).length <= PERSON_THREAD_CHARS);
+  });
+
+  it("não parte um emoji ao meio no corte", () => {
+    const text = `${"a".repeat(PERSON_MESSAGE_CHARS - 1)}😀 e o resto`;
+    assert.deepEqual(selectPersonThread([{ at: at(0), text }]).messages, [{ at: at(0), text: "a".repeat(PERSON_MESSAGE_CHARS - 1), cutFrom: text.length }]);
+    const plain = "b".repeat(PERSON_MESSAGE_CHARS + 5);
+    assert.equal(selectPersonThread([{ at: at(0), text: plain }]).messages[0]?.text.length, PERSON_MESSAGE_CHARS);
   });
 
   it("escreve em ordem, com data e hora no fuso, a nota do corte e quantas ficaram de fora", () => {
