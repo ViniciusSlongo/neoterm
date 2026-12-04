@@ -112,12 +112,17 @@ describe("a interface", () => {
     assert.match(frame(), /● eco: quanto entrou hoje\?/);
   });
 
-  it("mostra no cabeçalho quanto do contexto a conversa ocupa, a partir da metade", async () => {
+  it("mostra no cabeçalho quanto do contexto a conversa ocupa até compactar, a partir da metade", async () => {
     assert.doesNotMatch(frame(), /contexto \d+%/);
-    setScript({ analista: "!contexto 170000\ncheio" });
+    // A janela do Claude Falso é de 200 mil: compacta em 167 mil.
+    setScript({ analista: "!contexto 142000\ncheio" });
     await type("enche");
     await press(KEY.enter);
     await seen(/contexto 85%/);
+    setScript({ analista: "!contexto 170000\npassou" });
+    await type("passa");
+    await press(KEY.enter);
+    await seen(/contexto 100%/);
     setScript({});
     await type("esvazia");
     await press(KEY.enter);

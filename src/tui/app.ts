@@ -2059,13 +2059,14 @@ export function App({
     // A memória que ele está usando: o turno e os serviços que deixou rodando.
     const memory = processes && processes.totalBytes > 0 ? ` · ${bytes(processes.totalBytes)}` : "";
     const leftOver = processes?.processes.filter((entry) => entry.kind === "service" && !entry.inTurn).length ?? 0;
-    // Quanto do contexto a sessão ocupa (da última resposta); âmbar perto de compactar.
+    // Quanto do contexto a sessão ocupa (da última resposta), até o ponto de compactação: 100% é
+    // quando ela compacta. Uma resposta antiga, sem o ponto, conta pela janela do modelo.
     const lastContext = messages.findLast((message) => message.author === "agent" && message.meta.context)?.meta.context;
-    const contextRatio = lastContext ? lastContext.used / lastContext.window : 0;
-    // Só a partir da metade da janela, que é quando importa; perto do limite ele compacta sozinho.
+    const contextRatio = lastContext ? lastContext.used / (lastContext.compactAt ?? lastContext.window) : 0;
+    // Só a partir da metade, que é quando importa; âmbar perto de compactar.
     const contextMark =
       lastContext && contextRatio >= 0.5
-        ? h(Text, { color: contextRatio >= 0.8 ? theme.amber : theme.muted }, ` · contexto ${Math.round(contextRatio * 100)}%`)
+        ? h(Text, { color: contextRatio >= 0.8 ? theme.amber : theme.muted }, ` · contexto ${Math.min(100, Math.round(contextRatio * 100))}%`)
         : null;
     const services = leftOver ? h(Text, { color: theme.amber }, ` · ◆ ${leftOver} ${leftOver === 1 ? "serviço" : "serviços"}`) : null;
     // Subagentes rodando agora: os da resposta ao vivo e os das respostas já guardadas.

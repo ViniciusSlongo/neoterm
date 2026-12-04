@@ -55,9 +55,17 @@ Sem esforço no agente nem na config ("padrão" nos dois), vale o padrão do Cla
 
 ## Contexto
 
-Quando a conversa chega perto do limite do modelo, o agente compacta o contexto sozinho: guarda um
-resumo e segue. A conversa mostra um aviso, e o histórico na tela continua inteiro. A partir da
-metade, o cabeçalho mostra quanto do contexto está em uso.
+Quando a conversa chega a 367 mil tokens, o agente compacta o contexto sozinho: guarda um resumo e
+segue. A conversa mostra um aviso, e o histórico na tela continua inteiro. A janela do modelo é de 1
+milhão de tokens, mas a compactação vem antes: uma conversa maior custa mais a cada turno, e o modelo
+presta menos atenção ao que fica no meio dela. Um modelo de janela menor que 400 mil compacta 33 mil
+tokens antes do fim dela.
+
+A partir da metade, o cabeçalho mostra o contexto em uso: 100% é o ponto de compactação.
+
+As variáveis do Claude Code que mudam a compactação (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT` e `DISABLE_COMPACT`) não chegam aos
+agentes, mesmo que estejam no ambiente do motor.
 
 O resumo perde detalhes, mais a cada compactação. Por isso, depois de compactar, o agente recebe de
 novo, palavra por palavra, tudo o que você escreveu na conversa até ali. Cabem 60 mil caracteres:

@@ -109,7 +109,17 @@ export function setScript(script: Record<string, string | string[]>): void {
   writeFileSync(SCRIPT_FILE, JSON.stringify(script));
 }
 
-export type FakeCall = { agent: string; cwd: string; configDir: string | null; args: string[]; prompt: string; system: string; at: number };
+export type FakeCall = {
+  agent: string;
+  cwd: string;
+  configDir: string | null;
+  /** As variáveis de compactação do Claude Code que chegaram ao processo. */
+  compactEnv: Record<string, string>;
+  args: string[];
+  prompt: string;
+  system: string;
+  at: number;
+};
 
 export function fakeCalls(): FakeCall[] {
   try {

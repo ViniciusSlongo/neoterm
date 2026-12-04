@@ -178,12 +178,17 @@ const agent = /Você é ([^,.\n]+)/.exec(system)?.[1]?.trim() ?? "agente";
 const resume = option("--resume");
 const sessionId = resume ?? option("--session-id") ?? "sem-sessao";
 const sessionFile = join(state, "sessions", `${sessionId}.json`);
+// As variáveis do Claude Code que mudariam a compactação, se chegaram ao processo.
+function compactEnv() {
+  const names = ["CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
+  return Object.fromEntries(names.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
+}
 const out = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 appendFileSync(
   join(state, "calls.jsonl"),
-  `${JSON.stringify({ agent, cwd: process.cwd(), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, args: argv, prompt, system, at: Date.now() })}\n`,
+  `${JSON.stringify({ agent, cwd: process.cwd(), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, compactEnv: compactEnv(), args: argv, prompt, system, at: Date.now() })}\n`,
 );
 
 if (resume && !existsSync(sessionFile)) {

@@ -75,11 +75,18 @@ function agentEnv(agent: string, mcp: ClaudeTurn["mcp"]): NodeJS.ProcessEnv {
   return { ...process.env, [AGENT_ENV]: agentMarker(agent), ...pushGateEnv(process.env, mcp ? new URL(mcp.url).origin : "") };
 }
 
-/** O ambiente do processo: o do motor, com a marca do agente e a pasta da conta, quando há. */
-function turnEnv(turn: ClaudeTurn): NodeJS.ProcessEnv | undefined {
-  const extra = turn.account ? accountEnv(turn.account) : {};
-  if (!turn.agent && Object.keys(extra).length === 0) return undefined;
-  return { ...(turn.agent ? agentEnv(turn.agent, turn.mcp) : process.env), ...extra };
+/**
+ * As variáveis do Claude Code que mudariam a compactação dos agentes. A janela passa por cima do
+ * --autocompact (medido no 2.1.335: com 1000000, o ponto vai a 967 mil), e DISABLE_AUTO_COMPACT a
+ * desliga, até a conversa não caber mais. Quem decide a compactação é o --autocompact.
+ */
+export const COMPACTION_ENV = ["CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
+
+/** O ambiente do processo: o do motor, com a marca do agente e a pasta da conta, e sem COMPACTION_ENV. */
+export function turnEnv(turn: Pick<ClaudeTurn, "agent" | "account" | "mcp">): NodeJS.ProcessEnv {
+  const env = { ...(turn.agent ? agentEnv(turn.agent, turn.mcp) : process.env), ...(turn.account ? accountEnv(turn.account) : {}) };
+  for (const name of COMPACTION_ENV) delete env[name];
+  return env;
 }
 
 /** O nome com que as ferramentas do neoterm aparecem para o agente: mcp__neoterm__<nome>. */
@@ -373,8 +380,25 @@ export class TurnInput {
 /** Uma mensagem de quem usa, no formato do --input-format stream-json. */
 export const userLine = (text: string) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
 
-/** Quanto do contexto a sessão ocupa, depois da última chamada ao modelo, e o tamanho da janela. */
-export type ContextUsage = { used: number; window: number };
+/*
+ * O PONTO DE COMPACTAÇÃO. O Claude Code compacta a conversa quando ela chega à janela de compactação
+ * menos a reserva do resumo. Com --autocompact auto, a janela era a "do modelo, ajustada", e mudava
+ * sem aviso: medido no 2.1.335 (get_context_usage), uma sessão nova dava 967 mil no Opus, no Sonnet,
+ * no Fable e no Haiku 5.5, e a mesma sessão do crm-ops compactou em 967.702 tokens em 03/12/2026 e em
+ * 376.882 e 371.265 em 04/12. Com a janela fixa em 400 mil, o ponto é 367 mil, em todo modelo de
+ * janela maior. Compactar antes da janela inteira é o pedido da pessoa (04/12/2026: "~367K, não subir
+ * para 1M"): conversa maior custa mais a cada turno, e o modelo presta menos atenção ao que fica no
+ * meio dela.
+ */
+export const AUTOCOMPACT_WINDOW = 400_000;
+/** O que o Claude Code reserva para o resumo, antes da janela (medido no 2.1.335: 400 mil dão 367 mil). */
+const SUMMARY_RESERVE = 33_000;
+
+/**
+ * Quanto do contexto a sessão ocupa, depois da última chamada ao modelo, o tamanho da janela e o
+ * ponto em que ela compacta.
+ */
+export type ContextUsage = { used: number; window: number; compactAt: number };
 
 /** O contexto do `result`: a última chamada ao modelo (entrada, cache e saída) e a janela dele. */
 export function contextUsage(message: Record<string, unknown>): ContextUsage | undefined {
@@ -386,7 +410,7 @@ export function contextUsage(message: Record<string, unknown>): ContextUsage | u
   const used = count("input_tokens") + count("cache_read_input_tokens") + count("cache_creation_input_tokens") + count("output_tokens");
   const models = isRecord(message.modelUsage) ? Object.values(message.modelUsage).filter(isRecord) : [];
   const window = Math.max(0, ...models.map((model) => (typeof model.contextWindow === "number" ? model.contextWindow : 0)));
-  return used > 0 && window > 0 ? { used, window } : undefined;
+  return used > 0 && window > 0 ? { used, window, compactAt: Math.min(window, AUTOCOMPACT_WINDOW) - SUMMARY_RESERVE } : undefined;
 }
 
 export class ClaudeError extends Error {
@@ -427,9 +451,9 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
     "--replay-user-messages",
     "--model",
     turn.model,
-    // Compacta sozinho quando a conversa chega perto do limite da janela do modelo.
+    // Compacta sozinho perto de 367 mil tokens (AUTOCOMPACT_WINDOW).
     "--autocompact",
-    "auto",
+    String(AUTOCOMPACT_WINDOW),
     ...(turn.effort ? ["--effort", turn.effort] : []),
     "--append-system-prompt",
     turn.systemPrompt,
@@ -485,7 +509,7 @@ export function claudeArgs(turn: ClaudeTurn): string[] {
 export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> {
   const child = spawn(CLAUDE_BIN, claudeArgs(turn), {
     cwd: turn.cwd,
-    ...(turnEnv(turn) ? { env: turnEnv(turn) } : {}),
+    env: turnEnv(turn),
     stdio: ["pipe", "pipe", "pipe"],
     ...(turn.signal ? { signal: turn.signal } : {}),
   });

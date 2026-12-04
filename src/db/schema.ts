@@ -50,8 +50,11 @@ export type MessageMeta = {
   notice?: "routine_failed" | "routine_disabled" | "group_stopped" | "agent_paused" | "followup" | "access_granted" | "compacted" | "delivery" | "plan_limit";
   /** Algo entregue ao agente (src/agents/deliver.ts): de quem é e o que é. */
   delivery?: { from: string; title: string };
-  /** Numa resposta: quanto do contexto a sessão ocupava ao terminar, e a janela do modelo. */
-  context?: { used: number; window: number };
+  /**
+   * Numa resposta: quanto do contexto a sessão ocupava ao terminar, a janela do modelo e o ponto em que
+   * ela compacta (as respostas mais antigas não têm o ponto).
+   */
+  context?: { used: number; window: number; compactAt?: number };
 };
 
 /** `agent`: respondendo a uma consulta de outro agente (ask_agent). */

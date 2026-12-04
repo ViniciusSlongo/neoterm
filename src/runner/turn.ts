@@ -10,7 +10,7 @@ import type { EventBus, Scope, TurnEvent } from "../events.ts";
 import type { McpHub } from "../mcp/hub.ts";
 import type { AgentRow } from "../store/conversations.ts";
 import { activeAccount, principal } from "../accounts.ts";
-import { AGENT_CONNECTORS, ClaudeError, type ClaudeEvent, type ClaudeTurn, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
+import { AGENT_CONNECTORS, ClaudeError, type ClaudeEvent, type ClaudeTurn, type ContextUsage, runClaude, SUBAGENT_TOOLS, TurnInput } from "./claude.ts";
 
 export type { TurnEvent } from "../events.ts";
 
@@ -533,7 +533,7 @@ class TurnRecorder {
   }
 
   /** Guarda a resposta em andamento (uma fala vazia, como a de um aviso interno, não vira mensagem). */
-  async saveResponse(resultText?: string, context?: { used: number; window: number }): Promise<void> {
+  async saveResponse(resultText?: string, context?: ContextUsage): Promise<void> {
     const text = resultText?.trim() ? resultText : lastText(this.parts);
     if (this.parts.length === 0 && !text) return;
     const spec = this.#spec;
