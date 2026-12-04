@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { type AgentDefinition, listAgents } from "../agents/identity.ts";
-import { loadPersonThread, renderPersonThread } from "../agents/person-thread.ts";
+import { AFTER_COMPACTION_NOTICE, firstTurnSince, loadPersonThread, renderPersonThread } from "../agents/person-thread.ts";
 import { buildSystemPrompt, COMPACT_INSTRUCTIONS, type RunMode } from "../agents/prompt.ts";
 import { readSettings } from "../config.ts";
 import { teamSkills } from "../skills.ts";
@@ -220,8 +220,13 @@ export class TurnEngine {
     try {
       // Depois de uma compactação, o que a pessoa disse até ela volta inteiro (src/agents/person-thread.ts).
       const thread = await loadPersonThread(db, { conversationId: spec.conversationId, agentId: spec.agentRow.id, group: Boolean(spec.groupId) });
+      // E o primeiro turno depois dela pede para guardar na memória as regras que voltaram no bloco
+      // (todo turno de agente no motor tem as ferramentas do neoterm, e com elas o remember).
+      const remind =
+        thread !== undefined &&
+        (await firstTurnSince(db, { conversationId: spec.conversationId, agentId: spec.agentRow.id, since: thread.compactedAt }));
       const base: Omit<ClaudeTurn, "sessionId" | "resume"> = {
-        prompt: spec.prompt,
+        prompt: remind ? `${AFTER_COMPACTION_NOTICE}\n\n${spec.prompt}` : spec.prompt,
         agent: slug,
         cwd: spec.cwd,
         model: spec.agent.model ?? settings.defaultModel,

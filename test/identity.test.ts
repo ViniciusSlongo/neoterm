@@ -72,6 +72,18 @@ describe("pastas e prompt", () => {
     assert.doesNotMatch(prompt, /request_access|ferramentas de trabalho:/);
   });
 
+  it("com as ferramentas do neoterm, diz para guardar na hora a regra que a pessoa der", () => {
+    const prompt = renderSystemPrompt(
+      agent,
+      { mode: "interactive", now: new Date("2026-11-25T12:00:00Z"), timeZone: "America/Sao_Paulo", neotermTools: true },
+      {},
+    );
+    assert.match(
+      prompt,
+      /- remember e forget: .*Regra que a pessoa der para valer daqui para frente \("sempre…", "nunca…", "a partir de agora…", "toda vez que…"\) vai para remember na hora, com as palavras dela: a memória vale em todas as suas conversas e rotinas, e a conversa compacta\./,
+    );
+  });
+
   it("as instruções da compactação pedem o bloco e para copiar o que continua valendo; não vão no prompt de sistema", () => {
     assert.match(COMPACT_INSTRUCTIONS, /^Comece a seção "7\. Pending Tasks" do resumo por um bloco com o título exato "Estado para continuar", com estas cinco linhas, nesta ordem/);
     const items = COMPACT_INSTRUCTIONS.split("\n").filter((line) => line.startsWith("- "));

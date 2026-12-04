@@ -74,6 +74,11 @@ Code, que entra no pedido de resumo; os hooks PreCompact da pasta do projeto con
 O agente guarda fatos com `remember` e tira com `forget`, no `MEMORY.md`. Peça na conversa:
 "lembra que o fechamento é dia 30".
 
+Regra que você der para valer daqui para frente ("sempre…", "nunca…", "a partir de agora…") ele
+guarda na hora, sem você pedir. A memória vale em todas as conversas e rotinas dele, e não se perde
+quando a conversa compacta. No primeiro turno depois de uma compactação, o neoterm também pede que
+ele guarde as regras antigas que voltaram, se ainda não estiverem na memória.
+
 ## Consultar outro agente
 
 Peça na conversa: "pergunta ao dev onde está a planilha". O agente consulta o outro com

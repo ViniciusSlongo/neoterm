@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { messages } from "../db/schema.ts";
+import { messages, runs } from "../db/schema.ts";
 
 /*
  * AS MENSAGENS DA PESSOA DEPOIS DA COMPACTAÇÃO. Quando a conversa enche, o Claude Code a troca por um
@@ -61,14 +61,22 @@ export function renderPersonThread(thread: PersonThread, timeZone: string): stri
 }
 
 /**
- * As mensagens da pessoa nesta conversa até a última compactação do agente, ou nada, se ele ainda
- * não compactou aqui. Num grupo, cada agente tem a sessão dele, e vale a compactação dele; numa
+ * O primeiro turno depois de uma compactação abre com este aviso, na mensagem do turno e não no prompt
+ * de sistema: o agente segue mais o que lê na conversa (no Haiku, em 04/12/2026, o mesmo pedido só no
+ * bloco não fez guardar a regra antiga). Uma vez por compactação: nos outros turnos, o bloco basta.
+ */
+export const AFTER_COMPACTION_NOTICE =
+  "[Aviso do neoterm] Esta conversa foi compactada. O bloco <person_messages> do seu prompt de sistema traz tudo o que a pessoa escreveu até a compactação, palavra por palavra. Antes de seguir, guarde com remember as regras dela para valer daqui para frente que ainda não estão na sua memória.";
+
+/**
+ * As mensagens da pessoa nesta conversa até a última compactação do agente, e quando ela foi, ou
+ * nada, se ele ainda não compactou aqui. Num grupo, cada agente tem a sessão dele, e vale a compactação dele; numa
  * conversa direta, todo aviso é do dono (os anteriores a 04/12/2026 não guardam o agente).
  */
 export async function loadPersonThread(
   db: Database,
   where: { conversationId: string; agentId: string; group: boolean },
-): Promise<PersonThread | undefined> {
+): Promise<(PersonThread & { compactedAt: Date }) | undefined> {
   const [boundary] = await db
     .select({ at: messages.createdAt })
     .from(messages)
@@ -88,7 +96,27 @@ export async function loadPersonThread(
     .from(messages)
     .where(and(eq(messages.conversationId, where.conversationId), eq(messages.author, "person"), lt(messages.createdAt, boundary.at)))
     .orderBy(asc(messages.createdAt));
-  return said.length > 0 ? selectPersonThread(said) : undefined;
+  return said.length > 0 ? { ...selectPersonThread(said), compactedAt: boundary.at } : undefined;
+}
+
+/**
+ * Nenhum turno do agente nesta conversa começou depois da compactação e terminou bem: este é o
+ * primeiro (o turno de agora ainda está rodando, então não conta).
+ */
+export async function firstTurnSince(db: Database, where: { conversationId: string; agentId: string; since: Date }): Promise<boolean> {
+  const [other] = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.conversationId, where.conversationId),
+        eq(runs.agentId, where.agentId),
+        gt(runs.startedAt, where.since),
+        eq(runs.status, "succeeded"),
+      ),
+    )
+    .limit(1);
+  return !other;
 }
 
 /** dd/mm/aaaa hh:mm no fuso da pessoa. */

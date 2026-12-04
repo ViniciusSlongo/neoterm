@@ -5,8 +5,8 @@ import { after, before, describe, it } from "node:test";
 import { eq } from "drizzle-orm";
 import { fakeCalls, makeAgent, ROOT, setScript, startNeoterm, type TestNeoterm, waitFor } from "./harness.ts";
 
-const { loadPersonThread, renderPersonThread, selectPersonThread } = await import("../src/agents/person-thread.ts");
-const { agents, conversations, messages } = await import("../src/db/schema.ts");
+const { AFTER_COMPACTION_NOTICE, firstTurnSince, loadPersonThread, renderPersonThread, selectPersonThread } = await import("../src/agents/person-thread.ts");
+const { agents, conversations, messages, runs } = await import("../src/db/schema.ts");
 
 let t: TestNeoterm;
 before(async () => {
@@ -78,6 +78,37 @@ describe("o limite do bloco", () => {
   });
 });
 
+describe("o primeiro turno depois da compactação", () => {
+  it("o aviso diz que a conversa compactou, aponta o bloco e pede para guardar as regras com remember", () => {
+    assert.match(AFTER_COMPACTION_NOTICE, /^\[Aviso do neoterm\] Esta conversa foi compactada\. /);
+    assert.match(AFTER_COMPACTION_NOTICE, / O bloco <person_messages> do seu prompt de sistema traz tudo o que a pessoa escreveu até a compactação, palavra por palavra\. /);
+    assert.match(AFTER_COMPACTION_NOTICE, / guarde com remember as regras dela para valer daqui para frente que ainda não estão na sua memória\.$/);
+  });
+
+  it("é o primeiro enquanto nenhum outro turno do agente, nesta conversa, terminou bem depois dela", async () => {
+    const [agent] = await t.db.insert(agents).values({ slug: "contador-de-turnos" }).returning();
+    const [other] = await t.db.insert(agents).values({ slug: "outro-do-grupo" }).returning();
+    const [conversation] = await t.db.insert(conversations).values({ agentId: agent!.id }).returning();
+    const [elsewhere] = await t.db.insert(conversations).values({ agentId: agent!.id }).returning();
+    const since = new Date(Date.now() - 60_000);
+    const later = (ms: number) => new Date(since.getTime() + ms);
+    const run = (status: "running" | "failed" | "succeeded", startedAt: Date, who = agent!.id, where = conversation!.id) =>
+      t.db.insert(runs).values({ agentId: who, conversationId: where, trigger: "chat", status, startedAt });
+    const first = () => firstTurnSince(t.db, { conversationId: conversation!.id, agentId: agent!.id, since });
+    await run("running", new Date());
+    await run("succeeded", later(-1000));
+    assert.equal(await first(), true, "o turno de agora roda, e o que compactou começou antes");
+    await run("failed", later(1000));
+    assert.equal(await first(), true, "um turno que falhou não conta");
+    await run("succeeded", later(2000), other!.id);
+    assert.equal(await first(), true, "o turno de outro agente na mesma conversa não conta");
+    await run("succeeded", later(3000), agent!.id, elsewhere!.id);
+    assert.equal(await first(), true, "o turno dele em outra conversa não conta");
+    await run("succeeded", later(4000));
+    assert.equal(await first(), false);
+  });
+});
+
 describe("depois da compactação, numa conversa direta", () => {
   before(async () => {
     await makeAgent("memoria", {});
@@ -105,6 +136,9 @@ describe("depois da compactação, numa conversa direta", () => {
     assert.match(block, /\[\d\d\/\d\d\/\d{4} \d\d:\d\d\]\nregra: sempre chamar o ops para o deploy/);
     assert.doesNotMatch(block, /depois da compactação/, "a de depois ainda está na conversa");
     assert.doesNotMatch(block, /resposta (um|dois) do agente|segui|compactou o contexto/, "nem resposta do agente, nem aviso");
+    const prompts = fakeCalls().filter((call) => call.agent === "memoria").map((call) => call.prompt);
+    assert.ok(prompts.at(-1)!.startsWith(`${AFTER_COMPACTION_NOTICE}\n\ndepois da compactação`), "o primeiro turno depois abre com o aviso");
+    assert.ok(prompts.slice(0, -1).every((prompt) => !prompt.includes("[Aviso do neoterm] Esta conversa foi compactada")), "antes, nenhum");
   });
 
   it("o aviso guarda quem compactou", async () => {
@@ -119,10 +153,12 @@ describe("depois da compactação, numa conversa direta", () => {
     await t.db.insert(messages).values({ conversationId: notice!.conversationId, author: "system", text: "um retorno agendado", meta: { notice: "followup" } });
     await t.neoterm.chat("memoria", "mais uma");
     assert.equal(blockOf(lastCall("memoria").system), before);
+    assert.equal(lastCall("memoria").prompt, "mais uma", "o aviso é só no primeiro turno depois da compactação");
     setScript({ memoria: "!compactar\nde novo" });
     await t.neoterm.chat("memoria", "terceira fase");
     setScript({});
     await t.neoterm.chat("memoria", "fim");
+    assert.ok(lastCall("memoria").prompt.startsWith(AFTER_COMPACTION_NOTICE), "e de novo depois da segunda");
     const block = blockOf(lastCall("memoria").system)!;
     for (const text of ["regra: sempre chamar o ops para o deploy", "depois da compactação", "mais uma", "terceira fase"]) {
       assert.ok(block.includes(`\n${text}`), `falta: ${text}`);
