@@ -120,9 +120,15 @@ trabalha numa sessão própria, na pasta do projeto, com a skill hw:revisao, o m
 esforço médio (o esforço padrão dos agentes não vale para ele). O veredito chega na conversa do
 agente, que continua dali. Cada nova rodada segue na mesma sessão do revisor. No máximo
 duas revisões rodam ao mesmo tempo. Um turno do revisor tem no máximo 2 h: passou disso, ele é
-encerrado e a rodada falha (a falha chega ao agente, que pode pedir de novo). O que o revisor deixar
-rodando (um teste, um servidor) é encerrado quando a rodada termina, e fica registrado no log do
-motor.
+encerrado e a rodada falha (a falha chega ao agente, que pode pedir de novo). Parado por 20 min, sem
+nenhum passo, ele também é encerrado. O que o revisor deixar rodando (um teste, um servidor) é
+encerrado quando a rodada termina, e fica registrado no log do motor.
+
+O turno do revisor acaba quando ele responde, e o prompt dele diz isso. Uma verificação longa, como
+uma suíte de meia hora, ele roda em segundo plano e espera no mesmo turno, em chamadas de até 10 min,
+antes de responder. Um resultado que ficasse para depois se perderia, porque o que fica em segundo
+plano termina com a sessão. A verificação que não cabe no turno fica como não verificável no
+veredito, com o motivo.
 
 Na terceira rodada seguida sem aprovação (com mudanças ou com falha), a decisão é sua: a revisão
 aparece em **precisa de você**, e o agente é avisado para não pedir outra rodada antes de você

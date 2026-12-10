@@ -11,7 +11,7 @@ import { type Database, errorMessage } from "../db/client.ts";
 import { expectations, reviewRounds, reviews } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
-import { ClaudeError, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
+import { ClaudeError, IDLE_LIMIT_MS, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
 import { TurnSettler } from "../runner/turn.ts";
 import { teamSkills } from "../skills.ts";
 import { markedPidsByAgent, stopProcesses } from "../processes.ts";
@@ -60,6 +60,13 @@ import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
  * encerra em 20 min; o teto pega o revisor que não para de trabalhar, que seguraria a vaga e gastaria
  * o plano sem fim. Estourou, o processo morre e a rodada falha, mesmo que ele já tenha respondido algo:
  * só vale o veredito de um turno que terminou.
+ *
+ * O TURNO DO REVISOR ACABA NA RESPOSTA, e o prompt de sistema diz isso a ele. Sem subagente rodando, a
+ * entrada fecha quando ele responde (TurnSettler); o que ficou em segundo plano morre com a sessão, e
+ * o que sobrar o stopReviewerLeftovers encerra. Na revisão 188 (09/12/2026), o revisor respondeu
+ * "mando o veredito assim que ela terminar" para uma suíte de 27 min, e o resultado se perdeu duas
+ * vezes. Por isso a linha de espera: a verificação longa vai para segundo plano e ele espera no mesmo
+ * turno, com o teto e o limite parado deste arquivo e do runClaude.
  */
 
 export const REVIEWS_AT_ONCE = 2;
@@ -92,6 +99,8 @@ export const REVIEWER_SYSTEM = [
   "Revise com a skill hw:revisao e siga o que ela manda, inclusive o bloco json hw-veredito no fim da resposta. Responda em pt-BR.",
   "Só leia e rode coisas: não edite arquivos versionados, não faça commit nem push, não mude a branch da pasta do autor. Experimentos numa worktree temporária, removida no fim. Remova só o que você criou (git worktree remove na sua worktree): nunca a pasta de cima, como /tmp/hw-revisao, nem o que for de outra revisão, que pode estar rodando ao mesmo tempo.",
   "Nunca acesse produção, serviço externo real nem credencial de produção, e não mande mensagem para ninguém.",
+  // A espera (revisão 188). Os 10 min são o máximo de uma chamada do Bash no Claude Code.
+  `Seu turno acaba quando você responde, e não há outro para mandar o resultado depois: nunca responda "mando quando terminar". O que fica em segundo plano termina com a sessão, e no fim da rodada o neoterm encerra o que você deixou rodando. Verificação mais longa que uma chamada (10 min): rode em segundo plano, com a saída num arquivo, e espere neste turno, em chamadas de até 10 min (timeout 600000), até ter o resultado; só então responda. Container, rode sem -d: com -d, ele escapa do encerramento e fica rodando sem dono. O turno tem teto de ${duration(REVIEW_TURN_LIMIT_MS)} e é encerrado depois de ${duration(IDLE_LIMIT_MS)} parado; se a verificação não couber, marque o item como nao_verificavel e diga por quê.`,
 ].join("\n");
 
 /**

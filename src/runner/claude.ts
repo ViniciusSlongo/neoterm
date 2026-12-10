@@ -597,8 +597,8 @@ export async function* runClaude(turn: ClaudeTurn): AsyncGenerator<ClaudeEvent> 
 
 /** Depois de fechar a entrada, quanto ele tem para sair sozinho. */
 const EXIT_GRACE_MS = 15_000;
-/** Sem nenhuma linha no fluxo por tanto tempo, ele é encerrado. */
-const IDLE_LIMIT_MS = 20 * 60_000;
+/** Sem nenhuma linha no fluxo por tanto tempo, ele é encerrado. O prompt do revisor diz esse número. */
+export const IDLE_LIMIT_MS = 20 * 60_000;
 
 /** As ferramentas que lançam um subagente. */
 export const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
