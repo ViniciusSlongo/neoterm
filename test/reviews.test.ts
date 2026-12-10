@@ -35,6 +35,12 @@ after(async () => {
 type Message = { author: string; text: string; meta: { delivery?: { from: string; title: string } } };
 const messagesOf = async (slug: string) => (await t.api<{ messages: Message[] }>(`/agents/${slug}/messages?limit=200`)).body.messages;
 const reviewerCalls = () => fakeCalls().filter((entry) => entry.agent === "revisor");
+/**
+ * A linha do prompt do revisor sobre esperar a verificação longa no mesmo turno (revisão 188, em
+ * 09/12/2026), com o teto do turno (2 h) e o limite parado (20 min) de hoje.
+ */
+const WAIT_LINE =
+  'Seu turno acaba quando você responde, e não há outro para mandar o resultado depois: nunca responda "mando quando terminar". O que fica em segundo plano termina com a sessão, e no fim da rodada o neoterm encerra o que você deixou rodando. Verificação mais longa que uma chamada (10 min): rode em segundo plano, com a saída num arquivo, e espere neste turno, em chamadas de até 10 min (timeout 600000), até ter o resultado; só então responda. Container, rode sem -d: com -d, ele escapa do encerramento e fica rodando sem dono. O turno tem teto de 2 h e é encerrado depois de 20 min parado; se a verificação não couber, marque o item como nao_verificavel e diga por quê.';
 const roundOf = async (review: number, round: number) =>
   (await t.db.select().from(reviewRounds).where(and(eq(reviewRounds.reviewNumber, review), eq(reviewRounds.round, round))))[0];
 
@@ -102,6 +108,8 @@ describe("pedir revisão", () => {
       ),
       reviewer.system,
     );
+    // O turno acaba na resposta: o que ficar em segundo plano morre com a sessão (revisão 188).
+    assert.ok(reviewer.system.includes(WAIT_LINE), reviewer.system);
     for (const piece of [
       `Pedido de revisão, rodada 1 (revisão 1 da expectativa ${expectation}: x vale 2).`,
       `- Commit: ${first}. Base: ${project.base}. O diff: git diff ${project.base}...${first}.`,
@@ -140,6 +148,7 @@ describe("pedir revisão", () => {
     await waitFor(async () => (await messagesOf("ana")).at(-1)?.text === "vou fazer o push");
     const reviewer = reviewerCalls().at(-1)!;
     assert.equal(argOf(reviewer, "--resume"), session, "a mesma sessão");
+    assert.ok(reviewer.system.includes(WAIT_LINE), "a rodada seguinte também sabe que o turno acaba na resposta");
     assert.ok(reviewer.prompt.includes("O veredito da rodada 1, para conferir primeiro"));
     assert.ok(reviewer.prompt.includes('"achado": "o x continua 1"'));
     assert.ok(reviewer.prompt.includes('"rodada": 2'));
@@ -223,6 +232,8 @@ describe("o veredito conferido", () => {
     assert.equal(calls.length, 2);
     assert.equal(argOf(calls[1]!, "--resume"), argOf(calls[0]!, "--session-id"));
     assert.match(calls[1]!.prompt, /^O bloco hw-veredito da rodada 1 não está certo:\n- a resposta não termina com o bloco "```json hw-veredito"/);
+    // O turno da correção é outro processo: o que o anterior deixou em segundo plano já morreu.
+    assert.ok(calls[1]!.system.includes(WAIT_LINE), "a correção também sabe que o turno acaba na resposta");
     const [review] = await t.db.select().from(reviews).where(eq(reviews.expectationNumber, number));
     assert.equal((await roundOf(review!.number, 1))?.status, "done");
   });
