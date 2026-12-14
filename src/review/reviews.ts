@@ -8,7 +8,7 @@ import { raiseAttention, resolveAttentionOf } from "../attention.ts";
 import { type Effort, readSettings } from "../config.ts";
 import type { Core } from "../core.ts";
 import { type Database, errorMessage } from "../db/client.ts";
-import { expectations, reviewRounds, reviews } from "../db/schema.ts";
+import { expectations, reviewChecks, reviewRounds, reviews } from "../db/schema.ts";
 import type { ToolCaller } from "../mcp/hub.ts";
 import { describeWhen } from "../routines/schedule.ts";
 import { ClaudeError, IDLE_LIMIT_MS, type PlanUsage, planLimitRetryAt, runClaude, TurnInput } from "../runner/claude.ts";
@@ -19,6 +19,7 @@ import { type Account, activeAccount, type LimitReached, switchedSince } from ".
 import { duration } from "../tui/format.ts";
 import { getGroupById } from "../groups/store.ts";
 import { conversationById } from "../store/conversations.ts";
+import { CHECK_FILE, CheckFileProblem, Checks, CHECKS_AT_ONCE, checkDuration, checkOutcome, passedCheckLines, readCheckCommand, type ReviewCheck } from "./checks.ts";
 import { type Expectation, type ExpectationVersion, ExpectationRefused, getExpectation, getVersion } from "./expectations.ts";
 import { findingStatements, recordPending } from "./findings.ts";
 import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
@@ -32,6 +33,12 @@ import { blockingLines, readVerdict, type Verdict } from "./verdict.ts";
  * retomam, com o veredito anterior no pedido. A pasta de trabalho é sempre a da expectativa: o
  * Claude Code guarda a sessão pela pasta, e outra pasta não a acharia. O revisor confere o commit e,
  * se a pasta do autor estiver em outro, usa uma worktree temporária (Passo 0 da hw:revisao).
+ *
+ * A CHECAGEM DO PROJETO VEM ANTES (src/review/checks.ts). Se o projeto declara um comando em
+ * .neoterm/review-check.sh (lido do commit base), o pedido não abre a rodada: grava a checagem, que
+ * roda o comando no commit pedido. Passou, a rodada entra na fila do revisor, e o pedido a ele leva o
+ * resultado; falhou, a rodada não abre e não conta na regra das rodadas sem aprovação. Sem o arquivo,
+ * a rodada abre no pedido, como sempre.
  *
  * A FILA FICA NO BANCO. No máximo REVIEWS_AT_ONCE rodadas rodam ao mesmo tempo (uma revisão profunda
  * gasta muito do plano, que é de todos os agentes); as outras esperam por ordem de chegada. O
@@ -103,6 +110,9 @@ export const REVIEWER_SYSTEM = [
   `Seu turno acaba quando você responde, e não há outro para mandar o resultado depois: nunca responda "mando quando terminar". O que fica em segundo plano termina com a sessão, e no fim da rodada o neoterm encerra o que você deixou rodando. Verificação mais longa que uma chamada (10 min): rode em segundo plano, com a saída num arquivo, e espere neste turno, em chamadas de até 10 min (timeout 600000), até ter o resultado; só então responda. Container, rode sem -d: com -d, ele escapa do encerramento e fica rodando sem dono. O turno tem teto de ${duration(REVIEW_TURN_LIMIT_MS)} e é encerrado depois de ${duration(IDLE_LIMIT_MS)} parado; se a verificação não couber, marque o item como nao_verificavel e diga por quê.`,
 ].join("\n");
 
+/** O que o autor manda no request_review. */
+type RequestInput = { expectation: number; commit: string; base: string; request: string; tested: string; folder?: string };
+
 /**
  * Como terminou um turno do revisor: respondeu; parou no limite do plano; a sessão dele sumiu (o
  * histórico do Claude Code foi apagado) e uma nova foi aberta; o motor está parando; ou deu erro.
@@ -122,6 +132,9 @@ export class Reviews {
   readonly #onLimit: LimitReached;
   /** As rodadas que este motor está rodando ("revisão:rodada"). */
   readonly #active = new Set<string>();
+  readonly #checks: Checks;
+  /** Um pedido por vez: entre ver que nada está pendente e gravar, outro pedido não entra. */
+  #requesting: Promise<unknown> = Promise.resolve();
   readonly #aborts = new Set<AbortController>();
   /** Até quando o plano está no limite: nenhuma rodada começa antes. */
   #pausedUntil = 0;
@@ -138,6 +151,8 @@ export class Reviews {
       turnLimitMs?: number;
       /** Uma rodada bateu no limite numa conta: o motor pode trocar de conta antes da decisão. */
       onLimit?: LimitReached;
+      /** O teto de uma checagem; sem isto, CHECK_LIMIT_MS (os testes encurtam). */
+      checkLimitMs?: number;
     },
   ) {
     this.#onLimit = options.onLimit ?? (async () => {});
@@ -145,13 +160,21 @@ export class Reviews {
     this.#deliver = options.deliver;
     this.#planUsage = options.planUsage ?? (() => null);
     this.#turnLimitMs = options.turnLimitMs ?? REVIEW_TURN_LIMIT_MS;
+    this.#checks = new Checks(core, {
+      deliver: options.deliver,
+      opened: () => this.#kick(),
+      ...(options.checkLimitMs !== undefined ? { limitMs: options.checkLimitMs } : {}),
+    });
   }
 
   /** O pedido do autor. Devolve o texto da resposta; recusa com ReviewRefused. */
-  async request(
-    caller: ToolCaller,
-    input: { expectation: number; commit: string; base: string; request: string; tested: string; folder?: string },
-  ): Promise<string> {
+  request(caller: ToolCaller, input: RequestInput): Promise<string> {
+    const answer = this.#requesting.then(() => this.#request(caller, input));
+    this.#requesting = answer.catch(() => {});
+    return answer;
+  }
+
+  async #request(caller: ToolCaller, input: RequestInput): Promise<string> {
     const { db } = this.#core;
     let expectation: Expectation;
     let version: ExpectationVersion;
@@ -178,6 +201,13 @@ export class Reviews {
     if (!commit) throw new ReviewRefused(`o commit ${input.commit} não existe no repositório de ${expectation.folder}`);
     const base = await resolveCommit(expectation.folder, input.base);
     if (!base) throw new ReviewRefused(`a base ${input.base} não existe no repositório de ${expectation.folder}`);
+    let command: string | undefined;
+    try {
+      command = await readCheckCommand(expectation.folder, base);
+    } catch (error) {
+      if (error instanceof CheckFileProblem) throw new ReviewRefused(error.message);
+      throw error;
+    }
 
     const [existing] = await db.select().from(reviews).where(eq(reviews.expectationNumber, expectation.number));
     if (existing) {
@@ -186,7 +216,17 @@ export class Reviews {
         .from(reviewRounds)
         .where(and(eq(reviewRounds.reviewNumber, existing.number), inArray(reviewRounds.status, ["queued", "running"])));
       if (pending) throw new ReviewRefused(`a rodada ${pending.round} da revisão ${existing.number} ainda não terminou; o veredito chega nesta conversa`);
+      const [checking] = await db
+        .select()
+        .from(reviewChecks)
+        .where(and(eq(reviewChecks.reviewNumber, existing.number), inArray(reviewChecks.status, ["queued", "running"])));
+      if (checking) {
+        throw new ReviewRefused(
+          `a checagem antes da rodada ${checking.round} da revisão ${existing.number} ainda não terminou; se ela passar, a rodada entra na fila do revisor sem outro pedido, e o resultado chega nesta conversa`,
+        );
+      }
     }
+    if (command) return this.#requestCheck(caller, { expectation, version, existing, commit, base, request, tested, command });
     const round = {
       expectationVersion: version.version,
       commit,
@@ -237,24 +277,84 @@ export class Reviews {
     this.#core.bus.changed("reviews");
     const later = queueText(await this.#ahead(created));
     this.#kick();
-    const [previous] =
-      created.round > 1
-        ? await db
-            .select()
-            .from(reviewRounds)
-            .where(and(eq(reviewRounds.reviewNumber, created.reviewNumber), eq(reviewRounds.round, created.round - 1)))
-        : [];
-    const streak = previous ? (await unapprovedStreak(db, previous)).rounds : 0;
-    const decided =
-      streak >= ROUNDS_BEFORE_PERSON
-        ? ` Esta revisão já teve ${streak} rodadas seguidas sem aprovação: esta só vale se a pessoa decidiu seguir.`
-        : "";
+    const decided = await this.#decidedText(created.reviewNumber, created.round);
     return `Revisão ${created.reviewNumber}, rodada ${created.round} pedida (expectativa ${expectation.number}, versão ${version.version}, commit ${commit.slice(0, 7)}). O revisor trabalha numa sessão própria; o veredito chega nesta conversa e você vai ser acordado para continuar. Não peça de novo.${later}${decided}`;
+  }
+
+  /**
+   * O pedido de um projeto com checagem (CHECK_FILE na base): grava a checagem, e não a rodada. A
+   * rodada é gravada quando ela passa (src/review/checks.ts).
+   */
+  async #requestCheck(
+    caller: ToolCaller,
+    input: { expectation: Expectation; version: ExpectationVersion; existing: Review | undefined; commit: string; base: string; request: string; tested: string; command: string },
+  ): Promise<string> {
+    const { db } = this.#core;
+    const { expectation, existing } = input;
+    const fields = {
+      expectationVersion: input.version.version,
+      commit: input.commit,
+      base: input.base,
+      request: input.request,
+      tested: input.tested,
+      conversationId: caller.conversationId,
+      readOnly: caller.readOnly === true,
+      command: input.command,
+    };
+    let created: ReviewCheck | undefined;
+    try {
+      if (existing) {
+        [created] = await db
+          .insert(reviewChecks)
+          .values({
+            ...fields,
+            reviewNumber: existing.number,
+            round: sql`(select coalesce(max(${reviewRounds.round}), 0) + 1 from ${reviewRounds} where ${reviewRounds.reviewNumber} = ${existing.number})`,
+          })
+          .returning();
+      } else {
+        const [, checks] = await db.batch([
+          db
+            .insert(reviews)
+            .values({ expectationNumber: expectation.number, agentId: caller.agentId, agentSlug: caller.slug, folder: expectation.folder, sessionId: crypto.randomUUID() })
+            .returning(),
+          db
+            .insert(reviewChecks)
+            .values({ ...fields, reviewNumber: sql`last_insert_rowid()`, round: 1 })
+            .returning(),
+        ]);
+        created = checks[0];
+      }
+    } catch (error) {
+      if (/UNIQUE constraint failed/i.test(String((error as { cause?: unknown }).cause ?? error))) {
+        throw new ReviewRefused("já há uma checagem desta revisão pedida; o resultado chega nesta conversa");
+      }
+      throw error;
+    }
+    if (!created) throw new Error("não consegui pedir a checagem");
+    this.#core.bus.changed("reviews");
+    const later = queueText(await this.#checks.ahead(created), CHECKS_AT_ONCE, ["checagem", "checagens"]);
+    this.#checks.kick();
+    const decided = await this.#decidedText(created.reviewNumber, created.round);
+    const r = created.round;
+    return `Revisão ${created.reviewNumber}: antes da rodada ${r}, o neoterm roda a checagem do projeto (${CHECK_FILE}, como está na base ${input.base.slice(0, 7)}) numa worktree no commit ${input.commit.slice(0, 7)}. Se ela passar, a rodada ${r} entra na fila do revisor com o resultado dela (expectativa ${expectation.number}, versão ${input.version.version}), e o veredito chega nesta conversa. Se falhar, a rodada não abre nem conta como rodada sem aprovação, e o fim da saída chega nesta conversa. Nos dois casos você vai ser acordado. Não peça de novo.${later}${decided}`;
+  }
+
+  /** O aviso de quem pede uma rodada depois de ROUNDS_BEFORE_PERSON rodadas seguidas sem aprovação. */
+  async #decidedText(reviewNumber: number, round: number): Promise<string> {
+    if (round <= 1) return "";
+    const [previous] = await this.#core.db
+      .select()
+      .from(reviewRounds)
+      .where(and(eq(reviewRounds.reviewNumber, reviewNumber), eq(reviewRounds.round, round - 1)));
+    const streak = previous ? (await unapprovedStreak(this.#core.db, previous)).rounds : 0;
+    return streak >= ROUNDS_BEFORE_PERSON ? ` Esta revisão já teve ${streak} rodadas seguidas sem aprovação: esta só vale se a pessoa decidiu seguir.` : "";
   }
 
   /** A varredura de 30 s: o que esperava vaga ou a renovação do plano anda. */
   async sweep(): Promise<void> {
     this.#kick();
+    this.#checks.kick();
   }
 
   /**
@@ -277,6 +377,7 @@ export class Reviews {
     for (const owed of await db.select().from(reviewRounds).where(eq(reviewRounds.delivery, "owed")).orderBy(asc(reviewRounds.createdAt))) {
       void this.#deliverRound(owed);
     }
+    await this.#checks.recover();
     this.#kick();
   }
 
@@ -296,6 +397,7 @@ export class Reviews {
   stop(): void {
     this.#stopped = true;
     for (const abort of this.#aborts) abort.abort();
+    this.#checks.stop();
   }
 
   /** Quantas rodadas estão na frente desta: as que rodam e as que estão na fila desde antes. */
@@ -627,6 +729,13 @@ export class Reviews {
       "Como o autor testou:",
       round.tested,
     ];
+    const [check] = await db
+      .select()
+      .from(reviewChecks)
+      .where(and(eq(reviewChecks.reviewNumber, review.number), eq(reviewChecks.round, round.round), eq(reviewChecks.status, "passed")))
+      .orderBy(desc(reviewChecks.id))
+      .limit(1);
+    if (check) lines.push("", ...passedCheckLines(check));
     if (round.round > 1) {
       lines.push("");
       for (const failed of failedSince.reverse()) lines.push(`A rodada ${failed.round} terminou sem veredito${failed.error ? ` (${failed.error})` : ""}.`);
@@ -648,10 +757,10 @@ export class Reviews {
  * O que a resposta do pedido diz da fila: quantas estão na frente, e quantas delas precisam terminar
  * para a sua começar (as vagas livres a deixam começar antes). Vazio se ela começa agora.
  */
-export function queueText(ahead: number): string {
-  const toFinish = ahead - (REVIEWS_AT_ONCE - 1);
+export function queueText(ahead: number, atOnce = REVIEWS_AT_ONCE, [one, many]: [string, string] = ["revisão", "revisões"]): string {
+  const toFinish = ahead - (atOnce - 1);
   if (toFinish <= 0) return "";
-  const front = ahead === 1 ? "Há 1 revisão na frente" : `Há ${ahead} revisões na frente`;
+  const front = ahead === 1 ? `Há 1 ${one} na frente` : `Há ${ahead} ${many} na frente`;
   const when = ahead === 1 ? "quando ela terminar" : toFinish === 1 ? "quando uma delas terminar" : `quando ${toFinish} delas terminarem`;
   return ` ${front}; a sua começa ${when}.`;
 }
@@ -791,7 +900,8 @@ export async function describeReview(db: Database, expectationNumber: number): P
   const [review] = await db.select().from(reviews).where(eq(reviews.expectationNumber, expectationNumber));
   if (!review) return [];
   const rounds = await db.select().from(reviewRounds).where(eq(reviewRounds.reviewNumber, review.number)).orderBy(asc(reviewRounds.round));
-  const lines = rounds.map((round) => {
+  const checks = await db.select().from(reviewChecks).where(eq(reviewChecks.reviewNumber, review.number)).orderBy(asc(reviewChecks.id));
+  const roundLines = rounds.map((round) => {
     const outcome =
       round.status === "queued"
         ? "na fila"
@@ -802,8 +912,15 @@ export async function describeReview(db: Database, expectationNumber: number): P
             : round.verdictStatus === "aprovado"
               ? "aprovado"
               : `mudanças${round.blockers ? ` (${round.blockers} ${round.blockers === 1 ? "bloqueia" : "bloqueiam"})` : ""}`;
-    return `- rodada ${round.round}, commit ${round.commit.slice(0, 7)}: ${outcome}`;
+    return { at: round.createdAt.getTime(), text: `- rodada ${round.round}, commit ${round.commit.slice(0, 7)}: ${outcome}` };
   });
+  const checkLines = checks.map((check) => {
+    const took = checkDuration(check);
+    const detail = check.status === "error" && check.error ? ` (${check.error})` : "";
+    // A checagem que passou vem antes da rodada que ela abriu, gravada no mesmo instante em que ela terminou.
+    return { at: check.createdAt.getTime(), text: `- checagem antes da rodada ${check.round}, commit ${check.commit.slice(0, 7)}: ${checkOutcome(check)}${detail}${took ? `, em ${took}` : ""}` };
+  });
+  const lines = [...checkLines, ...roundLines].sort((a, b) => a.at - b.at).map((line) => line.text);
   const approved = rounds.filter((round) => round.verdictStatus === "aprovado").at(-1);
   return [
     `Revisão ${review.number}:`,

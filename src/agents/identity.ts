@@ -22,6 +22,13 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
  */
 export const REVIEWER_NAME = /^revisor-(\d+)$/;
 
+/**
+ * O nome de uma checagem antes do revisor (checagem-<id>, src/review/checks.ts): a marca dos processos
+ * do comando de checagem do projeto, que o neoterm encerra quando ela termina. Reservado pelo mesmo
+ * motivo do nome do revisor.
+ */
+export const CHECK_NAME = /^checagem-(\d+)$/;
+
 // Uma pasta é só o caminho. Aceita também `{ path: … }`, o formato de antes.
 const Folder = z.union([z.string().min(1), z.object({ path: z.string().min(1) }).transform((folder) => folder.path)]);
 
@@ -73,9 +80,9 @@ export function isValidSlug(slug: string): boolean {
   return SLUG.test(slug);
 }
 
-/** O nome de um agente: no formato de pasta, e não o de um revisor (REVIEWER_NAME). */
+/** O nome de um agente: no formato de pasta, e não o de um revisor (REVIEWER_NAME) nem o de uma checagem (CHECK_NAME). */
 export function isAgentSlug(slug: string): boolean {
-  return isValidSlug(slug) && !REVIEWER_NAME.test(slug);
+  return isValidSlug(slug) && !REVIEWER_NAME.test(slug) && !CHECK_NAME.test(slug);
 }
 
 export function agentDir(slug: string): string {
@@ -201,6 +208,10 @@ export async function createAgent(input: NewAgent): Promise<AgentDefinition> {
   const reviewer = REVIEWER_NAME.exec(input.slug);
   if (reviewer) {
     throw new AgentProblem(input.slug, `o nome ${input.slug} é reservado: é a marca dos processos do revisor da revisão ${Number(reviewer[1])}. Escolha outro nome.`);
+  }
+  const check = CHECK_NAME.exec(input.slug);
+  if (check) {
+    throw new AgentProblem(input.slug, `o nome ${input.slug} é reservado: é a marca dos processos da checagem ${Number(check[1])}, a que roda antes do revisor. Escolha outro nome.`);
   }
   const dir = agentDir(input.slug);
   if (await exists(join(dir, AGENT_FILE))) {

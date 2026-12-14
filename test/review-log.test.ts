@@ -8,12 +8,13 @@ import { fakeCalls, makeAgent, makeFolder, setScript, startNeoterm, type TestNeo
 import { answer, call, EXPECTATION, projectRepo, skillsRepo, verdict } from "./review-helpers.ts";
 
 const { readSettings, writeSettings } = await import("../src/config.ts");
-const { attention, expectations, reviewFindings, reviewRounds, reviews } = await import("../src/db/schema.ts");
+const { attention, expectations, expectationVersions, reviewChecks, reviewFindings, reviewRounds, reviews } = await import("../src/db/schema.ts");
 const { ensureAgentRow, mainConversation } = await import("../src/store/conversations.ts");
 const { getGroup } = await import("../src/groups/store.ts");
 const { readVerdict } = await import("../src/review/verdict.ts");
 const { App } = await import("../src/tui/app.ts");
 const { renderReviewDetail } = await import("../src/tui/reviews.ts");
+const { checkLog } = await import("../src/review/checks.ts");
 const { httpApi } = await import("../src/tui/api.ts");
 const { and, asc, eq, isNull } = await import("drizzle-orm");
 
@@ -87,8 +88,8 @@ describe("o registro dos achados", () => {
     review = (await reviewOf(expectation)).number;
     const rows = await findingsOf(review);
     assert.deepEqual(rows.map(fields), [
-      { findingId: "A1", level: "bloqueia", angle: "bugs", rule: "hw.testes.x", location: "app.ts:1", text: "o x continua 1", evidence: "cat app.ts", suggestion: "troque para 2", status: "open", firstRound: 1, lastRound: 1, closedRound: null },
-      { findingId: "A2", level: "sugestao", angle: "testes", rule: null, location: "app.test.ts", text: "falta o teste do x", evidence: null, suggestion: null, status: "open", firstRound: 1, lastRound: 1, closedRound: null },
+      { findingId: "A1", level: "bloqueia", angle: "bugs", rule: "hw.testes.x", location: "app.ts:1", text: "o x continua 1", evidence: "cat app.ts", suggestion: "troque para 2", status: "open", firstRound: 1, lastRound: 1, closedRound: null, checkId: null },
+      { findingId: "A2", level: "sugestao", angle: "testes", rule: null, location: "app.test.ts", text: "falta o teste do x", evidence: null, suggestion: null, status: "open", firstRound: 1, lastRound: 1, closedRound: null, checkId: null },
     ]);
     const finished = (await roundOf(review, 1)).finishedAt!;
     assert.deepEqual(rows.map((row) => row.foundAt.getTime()), [finished.getTime(), finished.getTime()], "apareceu quando a rodada terminou");
@@ -669,6 +670,120 @@ describe("a tela de revisões", () => {
   });
 });
 
+describe("as checagens na tela", () => {
+  let waiting: { review: number; expectation: number; check: number; commit: string };
+  let refused: { review: number; expectation: number; check: number; commit: string };
+
+  before(async () => {
+    // Gravadas à mão: uma revisão só com a checagem rodando (sem rodada ainda) e uma com a rodada 1 e
+    // a checagem antes da rodada 2 recusada.
+    const teo = await ensureAgentRow(t.db, "teo");
+    const conversation = await mainConversation(t.db, teo.id);
+    const folder = makeFolder("projeto-checagens");
+    const seed = async (title: string) => {
+      const [expectation] = await t.db.insert(expectations).values({ title, folder, agentId: teo.id, agentSlug: "teo" }).returning();
+      await t.db.insert(expectationVersions).values({ number: expectation!.number, version: 1, text: "- E1. A checagem passa.", items: [{ id: "E1", expected: "A checagem passa.", verify: "Rodar a checagem.", pending: false }] });
+      const [review] = await t.db
+        .insert(reviews)
+        .values({ expectationNumber: expectation!.number, agentId: teo.id, agentSlug: "teo", folder, sessionId: crypto.randomUUID() })
+        .returning();
+      return { expectation: expectation!.number, review: review!.number };
+    };
+    const request = { expectationVersion: 1, base: "b".repeat(40), request: "x", tested: "y", conversationId: conversation.id, command: "#!/bin/bash\nnpm test\n" };
+    const first = await seed("checagem rodando");
+    const [running] = await t.db
+      .insert(reviewChecks)
+      .values({ ...request, reviewNumber: first.review, round: 1, commit: "1".repeat(40), status: "running", attempts: 1, startedAt: new Date() })
+      .returning();
+    waiting = { ...first, check: running!.id, commit: running!.commit };
+    const second = await seed("checagem recusada");
+    const at = new Date(Date.now() - 60_000);
+    await t.db.insert(reviewRounds).values({
+      reviewNumber: second.review,
+      round: 1,
+      expectationVersion: 1,
+      commit: "2".repeat(40),
+      base: "b".repeat(40),
+      request: "x",
+      tested: "y",
+      conversationId: conversation.id,
+      status: "done",
+      verdictStatus: "mudancas",
+      blockers: 1,
+      delivery: "done",
+      findingsRecorded: true,
+      createdAt: at,
+      startedAt: at,
+      finishedAt: at,
+    });
+    const started = new Date(Date.now() - 3000);
+    const [failed] = await t.db
+      .insert(reviewChecks)
+      .values({ ...request, reviewNumber: second.review, round: 2, commit: "3".repeat(40), status: "failed", exitCode: 3, output: "FALHOU", delivery: "done", attempts: 1, startedAt: started, finishedAt: new Date() })
+      .returning();
+    refused = { ...second, check: failed!.id, commit: failed!.commit };
+  });
+
+  it("GET /reviews e /reviews/<n>: a checagem em campos próprios; round e state ficam com os valores de antes", async () => {
+    const list = (await t.api<{ reviews: Record<string, unknown>[] }>("/reviews")).body.reviews;
+    const states = new Set(["queued", "running", "approved", "changes", "failed"]);
+    for (const entry of list) assert.ok(states.has(String(entry.state)) && Number.isInteger(entry.round), `formato de antes: ${JSON.stringify(entry)}`);
+    const pick = (number: number) => list.find((entry) => entry.number === number)!;
+    const check = (entry: Record<string, unknown>) => {
+      const { requestedAt: _, startedAt: __, finishedAt: ___, ...rest } = entry.check as Record<string, unknown>;
+      return rest;
+    };
+    assert.deepEqual([pick(waiting.review).round, pick(waiting.review).state, pick(waiting.review).blockers], [1, "queued", null], "sem rodada: a que a checagem guarda, na fila");
+    assert.deepEqual(check(pick(waiting.review)), { id: waiting.check, round: 1, commit: waiting.commit, state: "running", exitCode: null, timedOut: false, error: null, log: checkLog(waiting.check) });
+    assert.deepEqual([pick(refused.review).round, pick(refused.review).state, pick(refused.review).blockers], [1, "changes", 1], "a última rodada");
+    assert.deepEqual(check(pick(refused.review)), { id: refused.check, round: 2, commit: refused.commit, state: "failed", exitCode: 3, timedOut: false, error: null, log: checkLog(refused.check) });
+
+    const detail = (await t.api<Record<string, unknown>>(`/reviews/${waiting.review}`)).body;
+    assert.deepEqual(detail.rounds, []);
+    assert.deepEqual((detail.checks as Record<string, unknown>[]).map((entry) => [entry.id, entry.state]), [[waiting.check, "running"]]);
+    assert.deepEqual(detail.items, [{ id: "E1", expected: "A checagem passa.", pending: false, result: null, evidence: null }], "a expectativa da versão da checagem, sem veredito");
+    assert.equal(detail.verdictRound, null);
+  });
+
+  it("a lista e o detalhe mostram a checagem: rodando, recusada com a saída, e a seção CHECAGENS", async () => {
+    const { seen, press, unmount, frame } = openTui(makeFolder("tela-checagens"));
+    try {
+      await seen("AGENTES");
+      await press("\x1b");
+      await seen("↑↓ enter abre · e edita");
+      await press("v");
+      // A janela do teste tem 100 colunas: o fim da linha (o projeto) é cortado.
+      await seen(new RegExp(`${waiting.review}  checagem rodando\\s*\\n.*│\\s+checagem antes da rodada 1 · rodando · hoje \\d\\d:\\d\\d · teo · proj`));
+      await seen(new RegExp(`${refused.review}  checagem recusada\\s*\\n.*│\\s+checagem antes da rodada 2 · recusada \\(saída 3\\) · hoje \\d\\d:\\d\\d`));
+      // O detalhe da recusada: a rodada 1 e a checagem antes da 2.
+      for (let step = 0; step < 4 && !new RegExp(`› ${refused.review}  `).test(frame()); step++) await press("\x1b[B");
+      await seen(new RegExp(`› ${refused.review}  checagem recusada`));
+      await press("\r");
+      await seen(/Rodada 1: mudanças \(1 bloqueia\)/);
+      await seen(/Checagem antes da rodada 2: recusada \(saída 3\) · hoje \d\d:\d\d/);
+      await seen("CHECAGENS · antes da rodada");
+      await seen(new RegExp(` 2  3333333  recusada \\(saída 3\\) · \\d+ s · hoje \\d\\d:\\d\\d`));
+      // O caminho do log de teste é longo e quebra na janela; o de verdade é ~/.neoterm/checks/<n>.log.
+      await seen("saída inteira: ");
+      assert.ok(frame().replace(/\s*\n[^│\n]*│\s*/g, "").includes(`saída inteira: ${checkLog(refused.check)}`), frame());
+      await seen(new RegExp(` 1  2222222  mudanças \\(1 bloqueia\\)`));
+      // A sem rodada: só a checagem, e nenhuma rodada.
+      await press("\x1b");
+      // A recusada é o movimento mais recente: fica acima da que está rodando.
+      for (let step = 0; step < 4 && !new RegExp(`› ${waiting.review}  `).test(frame()); step++) await press("\x1b[B");
+      await seen(new RegExp(`› ${waiting.review}  checagem rodando`));
+      await press("\r");
+      await seen(/Checagem antes da rodada 1: rodando · hoje \d\d:\d\d/);
+      await seen(new RegExp(` 1  1111111  rodando · hoje \\d\\d:\\d\\d`));
+      await seen("RODADAS");
+      await seen(" nenhuma ainda");
+      assert.doesNotMatch(frame(), /Rodada 1:/);
+    } finally {
+      unmount();
+    }
+  });
+});
+
 describe("o detalhe com o texto de verdade", () => {
   // O E1 da expectativa 1 e a evidência dele, como o motor publicado os devolve (GET /reviews/1, em
   // 30/11/2026). Numa janela de 100 colunas, o detalhe tem 64 de largura (a da tela, menos a lateral).
@@ -720,9 +835,14 @@ describe("o detalhe com o texto de verdade", () => {
 
 describe("a lista mostra todas as revisões", () => {
   const OLD = 105;
-  // As revisões com rodada: no fluxo real, a revisão nasce com a rodada 1; neste arquivo, alguns
-  // testes gravam revisões sem rodada, que a lista não mostra.
-  const withRounds = async () => new Set((await t.db.select({ number: reviewRounds.reviewNumber }).from(reviewRounds)).map((row) => row.number)).size;
+  // As revisões com rodada ou com checagem: no fluxo real, a revisão nasce com a rodada 1 ou com a
+  // checagem antes dela; neste arquivo, alguns testes gravam revisões sem nenhuma das duas, que a
+  // lista não mostra.
+  const withRounds = async () =>
+    new Set([
+      ...(await t.db.select({ number: reviewRounds.reviewNumber }).from(reviewRounds)).map((row) => row.number),
+      ...(await t.db.select({ number: reviewChecks.reviewNumber }).from(reviewChecks)).map((row) => row.number),
+    ]).size;
   before(async () => {
     // 105 revisões antigas, gravadas à mão, com a atividade em janeiro: ficam no fim da lista.
     const lia = await ensureAgentRow(t.db, "lia");

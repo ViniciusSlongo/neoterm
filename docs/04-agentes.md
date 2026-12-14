@@ -144,6 +144,53 @@ várias rodadas é um registro só. Ele fica aberto enquanto está no veredito, 
 revisor o dá como resolvido, ou não repetido quando some do veredito seguinte. Os agentes consultam
 com `list_findings`, por projeto, ângulo, nível, autor e período.
 
+### Checagem do projeto antes do revisor
+
+Um projeto pode declarar um comando de checagem, como a suíte de testes inteira, no arquivo
+`.neoterm/review-check.sh`, versionado no repositório. Com ele, o `request_review` roda o comando
+antes de abrir a rodada do revisor. Assim a suíte vermelha volta para o agente na hora, sem gastar
+uma rodada.
+
+- O comando é o do commit base do pedido, e não o do commit revisado: um commit não muda a própria
+  checagem. Sem o arquivo na base, ou com ele em branco, nada muda.
+- Roda numa worktree temporária no commit pedido, na raiz do repositório. A pasta do agente não muda.
+- Roda pelo zsh de login (com o PATH do seu perfil), e o shebang do arquivo vale. Sem shebang, roda
+  no sh.
+- O teto é de 60 min. No máximo 2 checagens rodam ao mesmo tempo, fora do teto dos revisores, e a
+  checagem não gasta o plano.
+- A saída inteira fica em `~/.neoterm/checks/<n>.log`.
+- No fim, o neoterm encerra tudo o que o comando deixou rodando e remove a worktree.
+
+| Desfecho | O que acontece |
+| --- | --- |
+| Saída 0 | A rodada entra na fila do revisor. O pedido a ele leva o comando, a duração, o fim da saída e o log, para ele não rodar tudo de novo. |
+| Outra saída, ou passou de 60 min | A rodada não abre e não conta nas rodadas sem aprovação. O agente recebe o fim da saída e o caminho do log, e é acordado. A recusa vira um achado `bloqueia` da regra `hw.testes.suite` no `list_findings`, resolvido quando uma checagem passar. |
+| O neoterm não conseguiu rodar | O agente recebe o erro, e a rodada não abre. Não vira achado. |
+
+Como escrever o comando:
+
+- Saia com o código da suíte: `exit 0` só quando tudo passou.
+- Use caminhos a partir da raiz do repositório. O arquivo roda de uma cópia em `~/.neoterm/checks`,
+  então não dependa do caminho dele (`$0`).
+- Contêiner, rode sem `-d`, com `--rm` e `--init`, e com nome e porta próprios. Sem `-d`, o
+  contêiner fica preso ao comando: recebe o SIGTERM do encerramento e é removido. Sem `--init`, um
+  processo que não trata o SIGTERM (um `sleep`, por exemplo) continua rodando, órfão, mesmo depois
+  que o neoterm força o encerramento. Com nome e porta próprios, duas checagens não se atrapalham.
+  Ao encerrar, o neoterm manda SIGTERM e espera 10 s antes de forçar.
+- Nunca use produção nem credencial real: a checagem roda sem ninguém olhando.
+- Um `git push` de dentro da checagem não sobe nada.
+
+```sh
+#!/bin/bash
+set -euo pipefail
+npm ci --silent
+npm test
+```
+
+Num restart do motor, a checagem em andamento recomeça do zero, até 3 vezes. A tela de revisões
+mostra a checagem na fila, rodando ou recusada, e o detalhe tem a seção CHECAGENS. O
+`get_expectation` lista as checagens junto com as rodadas.
+
 ## Trava de push
 
 O git dos agentes só sobe o commit aprovado numa revisão do neoterm. Vale o veredito mais recente do

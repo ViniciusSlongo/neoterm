@@ -440,6 +440,60 @@ export const reviewRounds = sqliteTable(
   ],
 );
 
+/** Na fila, rodando, passou (a rodada abriu), falhou (a recusa) ou não rodou (erro do neoterm). */
+export type ReviewCheckStatus = "queued" | "running" | "passed" | "failed" | "error";
+
+/**
+ * A checagem do projeto antes de uma rodada (src/review/checks.ts): o comando que o projeto declara
+ * em .neoterm/review-check.sh, como estava no commit base, rodado numa worktree no commit pedido.
+ * Guarda o pedido da rodada: se passar, a rodada é gravada com ele. Se falhar, a rodada não abre, e a
+ * recusa vai a quem pediu e ao registro dos achados. Uma pendente por revisão, como as rodadas.
+ */
+export const reviewChecks = sqliteTable(
+  "review_checks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    reviewNumber: integer("review_number")
+      .notNull()
+      .references(() => reviews.number, { onDelete: "cascade" }),
+    /** A rodada que ela guarda: a que abre se passar. */
+    round: integer("round").notNull(),
+    expectationVersion: integer("expectation_version").notNull(),
+    commit: text("commit").notNull(),
+    base: text("base").notNull(),
+    request: text("request").notNull(),
+    tested: text("tested").notNull(),
+    conversationId: text("conversation_id").notNull(),
+    readOnly: flag("read_only").notNull().default(false),
+    /** O comando: o arquivo de checagem como estava no commit base. */
+    command: text("command").notNull(),
+    status: text("status").$type<ReviewCheckStatus>().notNull().default("queued"),
+    /** Quantas vezes começou: um restart no meio conta uma. */
+    attempts: integer("attempts").notNull().default(0),
+    /** A worktree e o grupo de processos da tentativa em andamento: o próximo início encerra o que sobrar. */
+    worktree: text("worktree"),
+    pgid: integer("pgid"),
+    exitCode: integer("exit_code"),
+    /** Passou do teto e foi encerrada. */
+    timedOut: flag("timed_out").notNull().default(false),
+    /** O fim da saída (a saída inteira fica no log). */
+    output: text("output"),
+    /** Por que não rodou (status error). */
+    error: text("error"),
+    delivery: text("delivery").$type<ConsultDelivery>().notNull().default("none"),
+    createdAt: createdAt(),
+    startedAt: at("started_at"),
+    finishedAt: at("finished_at"),
+  },
+  (table) => [
+    index("review_checks_status_idx").on(table.status, table.createdAt),
+    index("review_checks_review_idx").on(table.reviewNumber),
+    uniqueIndex("review_checks_pending_unique")
+      .on(table.reviewNumber)
+      .where(sql`status in ('queued', 'running')`),
+  ],
+);
+
 /** O que precisa da pessoa: um acesso pedido, uma rotina com problema, um grupo esperando. */
 /** Aberto: está no último veredito. Resolvido: o revisor o pôs em "anteriores" como resolvido. Não repetido: sumiu do veredito seguinte sem ser dado como resolvido. */
 export type FindingStatus = "open" | "resolved" | "dropped";
@@ -473,6 +527,11 @@ export const reviewFindings = sqliteTable(
     /** Quando a rodada em que ele apareceu terminou: é por aqui que se consulta o período. */
     foundAt: at("found_at").notNull(),
     closedAt: at("closed_at"),
+    /**
+     * A recusa de uma checagem (src/review/checks.ts), e não um achado do revisor: first_round é a
+     * rodada que ela guardava, e só uma checagem que passa o fecha.
+     */
+    checkId: integer("check_id").references(() => reviewChecks.id, { onDelete: "cascade" }),
   },
   (table) => [
     primaryKey({ columns: [table.reviewNumber, table.findingId] }),

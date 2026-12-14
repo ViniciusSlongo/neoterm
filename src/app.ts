@@ -53,7 +53,7 @@ export class Neoterm {
 
   constructor(
     db: ReturnType<typeof connect>["db"],
-    options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number; loginLimitMs?: number } = {},
+    options: { now?: () => Date; askWaitMs?: number; idleMs?: number; reviewTurnMs?: number; checkLimitMs?: number; loginLimitMs?: number } = {},
   ) {
     const bus = new EventBus();
     const now = options.now ?? (() => new Date());
@@ -89,6 +89,7 @@ export class Neoterm {
       planUsage: () => this.#planUsage(),
       onLimit,
       ...(options.reviewTurnMs !== undefined ? { turnLimitMs: options.reviewTurnMs } : {}),
+      ...(options.checkLimitMs !== undefined ? { checkLimitMs: options.checkLimitMs } : {}),
     });
     this.routines = new RoutineRunner(this.core, this.groups);
     // A cada 30 s, também a troca automática: a conta em uso no limite, e outra que renovou.

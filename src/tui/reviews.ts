@@ -2,14 +2,18 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import { Box, Text, Transform } from "ink";
 import { createElement as h, type ReactNode } from "react";
-import type { ReviewDetail, ReviewSummary, RoundState } from "../review/log.ts";
+import type { ReviewCheckStatus } from "../db/schema.ts";
+import type { ReviewCheckView, ReviewDetail, ReviewSummary, RoundState } from "../review/log.ts";
 import { describeWhen } from "../routines/schedule.ts";
+import { duration } from "./format.ts";
 import { dropWrapSpace } from "./markdown.ts";
 import { theme } from "./theme.ts";
 
 /*
  * A tela de revisões (Parte 4): a lista de todas as revisões e o detalhe de uma. Só mostra; quem pede
- * e quem revisa são os agentes (request_review).
+ * e quem revisa são os agentes (request_review). A checagem do projeto antes do revisor
+ * (src/review/checks.ts) aparece na lista quando é o último movimento da revisão, e no detalhe, na
+ * seção CHECAGENS. Um motor de antes não manda as checagens: sem elas, a tela é a de antes.
  */
 
 const STATES: Record<RoundState, { label: string; color: string }> = {
@@ -19,6 +23,21 @@ const STATES: Record<RoundState, { label: string; color: string }> = {
   changes: { label: "mudanças", color: theme.amber },
   failed: { label: "falhou", color: theme.red },
 };
+
+const CHECK_STATES: Record<ReviewCheckStatus, { label: string; color: string }> = {
+  queued: { label: "na fila", color: theme.muted },
+  running: { label: "rodando", color: theme.accent },
+  passed: { label: "passou", color: theme.green },
+  failed: { label: "recusada", color: theme.red },
+  error: { label: "não rodou", color: theme.red },
+};
+
+/** O estado de uma checagem em palavras: "recusada (saída 3)", "recusada (passou do teto)", "rodando"… */
+export function checkStateText(check: Pick<ReviewCheckView, "state" | "exitCode" | "timedOut">): string {
+  const label = CHECK_STATES[check.state].label;
+  if (check.state !== "failed") return label;
+  return check.timedOut ? `${label} (passou do teto)` : `${label} (saída ${check.exitCode})`;
+}
 
 const RESULTS: Record<string, { glyph: string; color: string }> = {
   atendido: { glyph: "✓", color: theme.green },
@@ -60,6 +79,8 @@ export function renderReviewList(
   const rows = list.slice(start, start + room).flatMap((review, offset) => {
     const chosen = start + offset === index;
     const state = STATES[review.state];
+    const check = review.check;
+    const where = ` · ${describeWhen(new Date(review.at), options.timeZone, options.now)} · ${review.agent} · ${basename(review.folder)}`;
     return [
       h(
         Text,
@@ -68,13 +89,21 @@ export function renderReviewList(
         h(Text, { color: theme.muted }, `${review.number}  `),
         h(Text, { bold: chosen }, review.title),
       ),
-      h(
-        Text,
-        { key: `d-${review.number}`, wrap: "truncate-end", color: theme.muted },
-        `    rodada ${review.round} · `,
-        h(Text, { color: state.color }, stateText(review.state, review.blockers)),
-        ` · ${describeWhen(new Date(review.at), options.timeZone, options.now)} · ${review.agent} · ${basename(review.folder)}`,
-      ),
+      check
+        ? h(
+            Text,
+            { key: `d-${review.number}`, wrap: "truncate-end", color: theme.muted },
+            `    checagem antes da rodada ${check.round} · `,
+            h(Text, { color: CHECK_STATES[check.state].color }, checkStateText(check)),
+            where,
+          )
+        : h(
+            Text,
+            { key: `d-${review.number}`, wrap: "truncate-end", color: theme.muted },
+            `    rodada ${review.round} · `,
+            h(Text, { color: state.color }, stateText(review.state, review.blockers)),
+            where,
+          ),
     ];
   });
   return h(Box, { flexDirection: "column" }, ...rows);
@@ -86,17 +115,35 @@ export function renderReviewDetail(detail: ReviewDetail, options: { width: numbe
   const lines: ReactNode[] = [];
   const section = (key: string, text: string) => lines.push(h(Text, { key: `${key}-gap` }, " "), h(Text, { key, bold: true, color: theme.muted }, text));
   const state = STATES[detail.state];
+  const checks = detail.checks ?? [];
   lines.push(
     h(Text, { key: "who", wrap: "wrap" }, h(Text, { bold: true }, `Revisão ${detail.number}`), ` · ${detail.agent} · ${home(detail.folder)}`),
     h(Text, { key: "what", wrap: "wrap" }, `Expectativa ${detail.expectation}, versão ${detail.version}: ${detail.title}`),
-    h(
-      Text,
-      { key: "now", wrap: "wrap" },
-      `Rodada ${detail.round}: `,
-      h(Text, { color: state.color }, stateText(detail.state, detail.blockers)),
-      h(Text, { color: theme.muted }, ` · ${when(detail.at)}`),
-    ),
   );
+  // Sem rodada ainda (só a checagem), não há rodada para mostrar.
+  if (detail.rounds.length > 0) {
+    lines.push(
+      h(
+        Text,
+        { key: "now", wrap: "wrap" },
+        `Rodada ${detail.round}: `,
+        h(Text, { color: state.color }, stateText(detail.state, detail.blockers)),
+        h(Text, { color: theme.muted }, ` · ${when(detail.at)}`),
+      ),
+    );
+  }
+  if (detail.check) {
+    const check = detail.check;
+    lines.push(
+      h(
+        Text,
+        { key: "check-now", wrap: "wrap" },
+        `Checagem antes da rodada ${check.round}: `,
+        h(Text, { color: CHECK_STATES[check.state].color }, checkStateText(check)),
+        h(Text, { color: theme.muted }, ` · ${when(check.finishedAt ?? check.startedAt ?? check.requestedAt)}`),
+      ),
+    );
+  }
 
   section("s-items", detail.verdictRound ? `EXPECTATIVA · veredito da rodada ${detail.verdictRound}` : "EXPECTATIVA · sem veredito ainda");
   for (const item of detail.items) {
@@ -125,7 +172,26 @@ export function renderReviewDetail(detail: ReviewDetail, options: { width: numbe
     );
   }
 
+  if (checks.length > 0) {
+    section("s-checks", "CHECAGENS · antes da rodada");
+    for (const check of checks) {
+      const took = check.startedAt && check.finishedAt ? ` · ${duration(Math.max(Date.parse(check.finishedAt) - Date.parse(check.startedAt), 0))}` : "";
+      lines.push(
+        h(
+          Text,
+          { key: `ck-${check.id}`, wrap: "wrap" },
+          ` ${String(check.round).padEnd(3)}${check.commit.slice(0, 7)}  `,
+          h(Text, { color: CHECK_STATES[check.state].color }, checkStateText(check)),
+          check.state === "error" && check.error ? h(Text, { color: theme.muted }, `: ${check.error}`) : "",
+          h(Text, { color: theme.muted }, `${took} · ${when(check.finishedAt ?? check.startedAt ?? check.requestedAt)}`),
+        ),
+      );
+      if (check.state === "failed") lines.push(h(Text, { key: `ckl-${check.id}`, color: theme.muted, wrap: "wrap" }, `    saída inteira: ${home(check.log)}`));
+    }
+  }
+
   section("s-rounds", "RODADAS");
+  if (detail.rounds.length === 0) lines.push(h(Text, { key: "rd-none", color: theme.muted }, " nenhuma ainda"));
   for (const round of detail.rounds) {
     const roundState = STATES[round.state];
     lines.push(

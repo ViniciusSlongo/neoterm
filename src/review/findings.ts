@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { and, asc, count, desc, eq, gte, inArray, lte, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, notInArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Database } from "../db/client.ts";
 import { dayBounds, describeWhen } from "../routines/schedule.ts";
@@ -17,6 +17,10 @@ import { findingKey } from "./verdict.ts";
  * repetidos. Cada rodada entra uma vez só (a marca findingsRecorded vai no mesmo lote), e na ordem:
  * a próxima rodada de uma revisão só começa depois que esta terminou. As rodadas que terminaram
  * antes deste registro existir entram ao ligar (recordPending).
+ *
+ * A RECUSA DE UMA CHECAGEM TAMBÉM É UM ACHADO (src/review/checks.ts), com check_id: bloqueia, da regra
+ * hw.testes.suite. Ela não está no veredito do revisor, então o veredito não a fecha; quem a fecha é a
+ * próxima checagem que passa.
  */
 
 type Round = typeof reviewRounds.$inferSelect;
@@ -27,7 +31,8 @@ export function findingStatements(db: Database, round: Pick<Round, "reviewNumber
   const verdict = round.verdict;
   if (round.status !== "done" || !verdict) return [];
   const at = round.finishedAt ?? new Date();
-  const ofReview = eq(reviewFindings.reviewNumber, round.reviewNumber);
+  // Os achados do revisor: as recusas das checagens ficam de fora.
+  const ofReview = and(eq(reviewFindings.reviewNumber, round.reviewNumber), isNull(reviewFindings.checkId));
   const statements: BatchItem<"sqlite">[] = [];
   const kept = new Set<string>();
   for (const finding of verdict.achados) {
@@ -220,7 +225,7 @@ export function describeFindings(result: FindingQuery, options: { timeZone: stri
     lines.push(
       "",
       `- ${head.join(" · ")}`,
-      `  Expectativa ${finding.expectation}: ${finding.title} · autor ${finding.author} · projeto ${finding.folder} · apareceu ${describeWhen(finding.foundAt, options.timeZone, options.now)} (rodada ${finding.firstRound})`,
+      `  Expectativa ${finding.expectation}: ${finding.title} · autor ${finding.author} · projeto ${finding.folder} · apareceu ${describeWhen(finding.foundAt, options.timeZone, options.now)} (${finding.checkId ? "checagem antes da rodada" : "rodada"} ${finding.firstRound})`,
       ...(finding.location ? [`  Local: ${finding.location}`] : []),
       `  Achado: ${finding.text.replace(/\s+/g, " ").trim()}`,
     );
@@ -228,8 +233,13 @@ export function describeFindings(result: FindingQuery, options: { timeZone: stri
   return lines.join("\n");
 }
 
-/** O estado de um achado em palavras: "aberto", "resolvido na rodada 2", "não repetido na rodada 3". */
-export function describeStatus(finding: Pick<Finding, "status" | "closedRound">): string {
+/**
+ * O estado de um achado em palavras: "aberto", "resolvido na rodada 2", "não repetido na rodada 3". A
+ * recusa de uma checagem: "resolvido: a checagem passou antes da rodada 2".
+ */
+export function describeStatus(finding: Pick<Finding, "status" | "closedRound" | "checkId">): string {
   const states: Record<FindingStatus, string> = { open: "aberto", resolved: "resolvido", dropped: "não repetido" };
-  return finding.status === "open" ? states.open : `${states[finding.status]} na rodada ${finding.closedRound}`;
+  if (finding.status === "open") return states.open;
+  if (finding.checkId && finding.status === "resolved") return `resolvido: a checagem passou antes da rodada ${finding.closedRound}`;
+  return `${states[finding.status]} na rodada ${finding.closedRound}`;
 }
